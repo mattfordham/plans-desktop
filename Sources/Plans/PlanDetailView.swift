@@ -178,7 +178,7 @@ struct PlanDetailView: View {
                 VStack(spacing: 0) {
                     planScrollView(row)
                         .frame(minHeight: 0, maxHeight: .infinity)
-                    ResizableAgentDock { collapsed in AgentDock(row: row, collapsed: collapsed) }
+                    ResizableAgentDock(projectPath: row.projectPath) { collapsed in AgentDock(row: row, collapsed: collapsed) }
                 }
             } else if let rowID, TaskRunner.isSyntheticCaptureID(rowID) {
                 // #117: a synthetic `capture:` selection has no backing plan yet.
@@ -297,7 +297,7 @@ struct PlanDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(28)
             Spacer(minLength: 0)
-            ResizableAgentDock { collapsed in AgentDock(row: nil, captureRun: captureRun, collapsed: collapsed) }
+            ResizableAgentDock(projectPath: captureRun?.runProjectPath ?? "") { collapsed in AgentDock(row: nil, captureRun: captureRun, collapsed: collapsed) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -1741,6 +1741,21 @@ struct RunLogContents: View {
     var horizontalPadding: CGFloat = 0
     var topPadding: CGFloat = 0
 
+    /// `false` (default): the log list owns its own inner `ScrollView` (and inner
+    /// auto-scroll-to-bottom via `ScrollViewReader`) — the popover / inset field
+    /// and every pre-#125 host.
+    /// `true`: the dock transcript hosts the log (#125). The agent dock's OUTER
+    /// transcript `ScrollView` is the single scroll container and already
+    /// auto-scrolls to the bottom (`AgentDock.transcriptScrollKey`), so the log
+    /// renders its lines as a plain non-scrolling `VStack` — no inner `ScrollView`,
+    /// no inner `ScrollViewReader`, and no 360pt cap clipping content mid-line.
+    var inline: Bool = false
+
+    /// Whether the log list renders through its own scroll container. Pure so the
+    /// view-body path swap is unit-testable (#096: no size measurement). The dock
+    /// hosts it `inline` (non-scrolling); every other host scrolls.
+    static func logListIsScrolling(inline: Bool) -> Bool { !inline }
+
     var body: some View {
         if edgeToEdge {
             VStack(alignment: .leading, spacing: 0) {
@@ -1809,58 +1824,82 @@ struct RunLogContents: View {
     /// scroll the newest line into view as lines append. Terminal `done`/`error`
     /// events are rendered out-of-band (summary row / error banner), so the list
     /// body shows only `.activity` and `.text`.
+    ///
+    /// #125: when hosted `inline` (the agent dock transcript), the log renders as
+    /// a plain non-scrolling `VStack` — the dock's OUTER transcript `ScrollView`
+    /// is the single scroll container and already auto-scrolls to the bottom, so
+    /// an inner `ScrollView` would nest a second scroll region (and, with the old
+    /// 360pt cap, clip content mid-line). The inline path keeps the SAME column
+    /// content, padding, and background; it just drops the inner scroll wrapper
+    /// and its `ScrollViewReader`/auto-scroll.
+    @ViewBuilder
     private var logList: some View {
+        if Self.logListIsScrolling(inline: inline) {
+            let lines = run?.lines ?? []
+            ScrollViewReader { proxy in
+                ScrollView {
+                    logColumn
+                }
+                .background(Color(nsColor: .textBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: edgeToEdge ? 0 : 6))
+                .onChange(of: lines.count) {
+                    if let last = lines.last {
+                        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                    }
+                }
+                // On first appearance against a run that already has buffered
+                // lines (e.g. opening the drawer of an in-progress task), jump
+                // straight to the newest line — instantly, no animation — so the
+                // view opens at the bottom instead of the top.
+                .onAppear {
+                    if let target = Self.scrollTarget(for: lines) {
+                        proxy.scrollTo(target, anchor: .bottom)
+                    }
+                }
+            }
+        } else {
+            // #125 inline: no inner ScrollView / ScrollViewReader — the dock
+            // transcript owns scroll + auto-scroll-to-bottom.
+            logColumn
+                .background(Color(nsColor: .textBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: edgeToEdge ? 0 : 6))
+        }
+    }
+
+    /// The log's line column, shared by the scrolling and inline (#125) paths so
+    /// there is one source of truth for the content, padding, and placeholder.
+    private var logColumn: some View {
         let lines = run?.lines ?? []
-        return ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
-                    // Immediate-feedback placeholder: until the first NDJSON line
-                    // arrives, show a "Starting…" / "Waiting…" row so the log is
-                    // never blank dead air while node resolves and the agent spins
-                    // up (the first assistant message can take several seconds).
-                    if lines.isEmpty, let phase = run?.phase {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
-                            Text(phase == .launching
-                                 ? "Starting…"
-                                 : "Waiting for the agent…")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    ForEach(lines) { logged in
-                        lineView(logged.event)
-                            .id(logged.id)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(.horizontal, edgeToEdge ? horizontalPadding : 8)
-                .padding(.top, edgeToEdge ? topPadding : 8)
-                .padding(.bottom, edgeToEdge ? 14 : 8)
-                // Stretch the log column to the full scroll width even while it
-                // holds only the short "Starting…/Waiting…" placeholder, so the
-                // inset `.textBackgroundColor` field is full-width from the first
-                // frame instead of hugging the narrow placeholder until log lines
-                // (which already carry `maxWidth: .infinity`) arrive.
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .background(Color(nsColor: .textBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: edgeToEdge ? 0 : 6))
-            .onChange(of: lines.count) {
-                if let last = lines.last {
-                    withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+        return VStack(alignment: .leading, spacing: 4) {
+            // Immediate-feedback placeholder: until the first NDJSON line
+            // arrives, show a "Starting…" / "Waiting…" row so the log is
+            // never blank dead air while node resolves and the agent spins
+            // up (the first assistant message can take several seconds).
+            if lines.isEmpty, let phase = run?.phase {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(phase == .launching
+                         ? "Starting…"
+                         : "Waiting for the agent…")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
             }
-            // On first appearance against a run that already has buffered
-            // lines (e.g. opening the drawer of an in-progress task), jump
-            // straight to the newest line — instantly, no animation — so the
-            // view opens at the bottom instead of the top.
-            .onAppear {
-                if let target = Self.scrollTarget(for: lines) {
-                    proxy.scrollTo(target, anchor: .bottom)
-                }
+            ForEach(lines) { logged in
+                lineView(logged.event)
+                    .id(logged.id)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .padding(.horizontal, edgeToEdge ? horizontalPadding : 8)
+        .padding(.top, edgeToEdge ? topPadding : 8)
+        .padding(.bottom, edgeToEdge ? 14 : 8)
+        // Stretch the log column to the full scroll width even while it
+        // holds only the short "Starting…/Waiting…" placeholder, so the
+        // inset `.textBackgroundColor` field is full-width from the first
+        // frame instead of hugging the narrow placeholder until log lines
+        // (which already carry `maxWidth: .infinity`) arrive.
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder

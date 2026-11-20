@@ -31,8 +31,9 @@ struct AgentDock: View {
     var captureRun: TaskRun? = nil
 
     /// Whether the dock is collapsed to a header-only strip. Bound from
-    /// `ResizableAgentDock`'s persisted `agentDockCollapsed` so the leading
-    /// header chevron can toggle it (#120).
+    /// `ResizableAgentDock`'s per-project collapsed state so the leading header
+    /// chevron can toggle it (#120); the container persists the open flag per
+    /// project on each transition (#125).
     @Binding var collapsed: Bool
 
     @Environment(PlansStore.self) private var store
@@ -99,6 +100,49 @@ struct AgentDock: View {
     /// The footer — the "Ask about this plan…" composer, the Stop band, or a
     /// parked question — stays visible whether or not the dock is collapsed.
     static func showsFooter(collapsed: Bool) -> Bool { true }
+
+    // MARK: - Per-project dock-open persistence (#125)
+
+    /// The `UserDefaults` key for whether the user has ever OPENED (expanded) the
+    /// agent dock for `projectPath`. Namespaced and per-project so each project
+    /// keeps its own collapsed-by-default state, mirroring `ReviewModal`'s
+    /// per-project idiom. `nonisolated` so it (and the helpers below) are callable
+    /// from a plain test without hopping the main actor.
+    ///
+    /// NOTE: these helpers are landed and unit-tested here (#125); the NEXT
+    /// segment wires them into `ResizableAgentDock`/`AgentDock` view state.
+    nonisolated static func dockOpenedKey(projectPath: String) -> String {
+        "agentDockOpened:" + projectPath
+    }
+
+    /// Whether the user has opened the dock for `projectPath` before. `false`
+    /// (collapsed by default) when the key is unset.
+    nonisolated static func dockWasOpened(projectPath: String,
+                                          defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: dockOpenedKey(projectPath: projectPath))
+    }
+
+    /// Records whether the dock is open for `projectPath`. Setting `opened` true
+    /// persists the flag; setting it false REMOVES the key, returning the project
+    /// to the collapsed-by-default state rather than storing a sticky `false`
+    /// (a manually-collapsed project is indistinguishable from a never-opened one).
+    nonisolated static func setDockOpened(_ opened: Bool, projectPath: String,
+                                          defaults: UserDefaults = .standard) {
+        let key = dockOpenedKey(projectPath: projectPath)
+        if opened {
+            defaults.set(true, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    /// The dock's initial collapsed state for `projectPath`: collapsed (`true`)
+    /// unless the user has opened it before. Pure derivation so the
+    /// collapsed-by-default rule is unit-testable without the view.
+    nonisolated static func initialCollapsed(projectPath: String,
+                                             defaults: UserDefaults = .standard) -> Bool {
+        !dockWasOpened(projectPath: projectPath, defaults: defaults)
+    }
 
     // MARK: - Vertical sizing (pure)
 
@@ -338,9 +382,15 @@ struct AgentDock: View {
             .buttonStyle(.plain)
 
             if !collapsed {
+                // #125: host the run log INLINE (non-scrolling) and drop the old
+                // `maxHeight: 360` cap. The dock's OUTER transcript `ScrollView`
+                // (see `transcript`) is the single scroll container and owns
+                // auto-scroll-to-bottom via `transcriptScrollKey`, so a nested
+                // inner scroll with a 360pt cap only clipped content mid-line and
+                // left a blank band when the dock was dragged taller.
                 RunLogContents(run: run, edgeToEdge: true,
-                               horizontalPadding: 16, topPadding: 8)
-                    .frame(maxWidth: .infinity, maxHeight: 360)
+                               horizontalPadding: 16, topPadding: 8, inline: true)
+                    .frame(maxWidth: .infinity)
             }
 
             if let row, PlanDetailView.finishedReviewRun(run) != nil {
@@ -627,19 +677,34 @@ struct ResizableAgentDock<Dock: View>: View {
     /// dock's header chevron can toggle it (#120).
     @ViewBuilder let dock: (Binding<Bool>) -> Dock
 
+    /// The project this dock belongs to, so its collapsed state is remembered
+    /// PER-PROJECT (#125). Drives the initial collapsed derivation and the
+    /// `.onChange` persistence below.
+    let projectPath: String
+
     /// How much of the content above the dock must stay visible.
     static var reservedAboveDock: CGFloat { 120 }
 
     /// The persisted dock height, shared by every plan.
     @AppStorage("agentDockHeight") private var height: Double = Double(AgentDock.defaultHeight)
 
-    /// Whether the dock is collapsed to a header-only strip. A single GLOBAL
-    /// preference (not per-plan), collapsed by default. Kept orthogonal to
-    /// `agentDockHeight` so expanding restores the stored drag height (#120).
-    @AppStorage("agentDockCollapsed") private var collapsed: Bool = true
+    /// Whether the dock is collapsed to a header-only strip. Initialized PER
+    /// PROJECT from `AgentDock.initialCollapsed(projectPath:)` — collapsed unless
+    /// the user has opened the dock for this project before (#125). The detail
+    /// column is `.id(selectedRowID)`-keyed, so this view is re-created on every
+    /// project switch and the `@State` re-derives from the new project. Kept
+    /// orthogonal to `agentDockHeight` (which stays GLOBAL) so expanding restores
+    /// the stored drag height (#120).
+    @State private var collapsed: Bool
 
     /// The drag's starting height and maximum, captured when it begins.
     @State private var drag: (start: CGFloat, max: CGFloat)?
+
+    init(projectPath: String, @ViewBuilder dock: @escaping (Binding<Bool>) -> Dock) {
+        self.projectPath = projectPath
+        self.dock = dock
+        _collapsed = State(initialValue: AgentDock.initialCollapsed(projectPath: projectPath))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -655,6 +720,14 @@ struct ResizableAgentDock<Dock: View>: View {
             }
         }
         .layoutPriority(1)
+        // #125: persist the per-project open flag on EVERY collapsed transition.
+        // Both the manual header-chevron toggle AND the auto-expand-on-activity in
+        // `AgentDock` flow through the shared `$collapsed` binding, so this single
+        // observer records opened=true on expand and clears the flag (collapsed by
+        // default) on manual collapse.
+        .onChange(of: collapsed) {
+            AgentDock.setDockOpened(!collapsed, projectPath: projectPath)
+        }
     }
 
     private var handle: some View {
