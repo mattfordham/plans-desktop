@@ -685,9 +685,11 @@ struct PlanDetailView: View {
             // true for it — source directory wins over status.
             //
             // Neither needs a confirm alert: Restore is non-destructive, and
-            // Backlog is gated by `canBacklog` to the two quiescent statuses
-            // precisely so the skill's git-touching auto-pause can never fire
-            // from one click (see `canBacklog`).
+            // Backlog is gated by `canBacklog` to the quiescent statuses
+            // (`pending` / `elaborated` / `review`) precisely so the skill's
+            // git-touching auto-pause can never fire from one click — it is
+            // skipped for all three, and `in-review` (where it WOULD fire)
+            // stays excluded (see `canBacklog`).
             if Self.canRestore(isBacklogged: row.task.isBacklogged) {
                 Button {
                     runner.run(projectPath: row.projectPath,
@@ -1229,16 +1231,24 @@ struct PlanDetailView: View {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// Pure predicate for the "Backlog" action's availability (#077 follow-up),
-    /// gated to `pending` / `elaborated` ONLY.
+    /// Pure predicate for the "Backlog" action's availability (#077 follow-up;
+    /// widened to `review` in #126), gated to `pending` / `elaborated` /
+    /// `review`.
     ///
     /// This is a SAFETY rule, not a cosmetic one. `plan-backlog` auto-pauses an
     /// `in-progress` / `in-review` task before deferring it, and that pause
     /// commits dirty work (`git add -A`) and checks out the default branch.
-    /// Restricting the button to the two quiescent statuses means the auto-pause
-    /// path can never fire from a single in-app click, so no click can move git
-    /// state. Deferring an active task stays a deliberate CLI action
-    /// (`/plan-backlog <id>`), where the user sees what it does.
+    /// `in-review` therefore stays EXCLUDED: keeping the button away from it
+    /// means that git-touching auto-pause can never fire from a single in-app
+    /// click, so no click can move git state. Backlogging an `in-review` (or
+    /// `in-progress`) task stays a deliberate CLI action (`/plan-backlog <id>`),
+    /// where the user sees what it does.
+    ///
+    /// `review` IS included (#126): the skill's auto-pause is skipped for
+    /// `review` (it only pauses `in-progress` / `in-review`), so a one-click
+    /// Backlog on a "Ready for review" plan moves no git state and is safe
+    /// without a confirmation dialog — the same quiescent guarantee `pending` /
+    /// `elaborated` already enjoy.
     ///
     /// `completed` is excluded because a finished task has nothing to defer (the
     /// skill itself rejects it, pointing at `/plan-reopen`), and `nil` is
@@ -1248,7 +1258,7 @@ struct PlanDetailView: View {
     /// REASON to park work, so a blocked plan is *more* deferrable, not less —
     /// following `canDelete`'s reasoning rather than `canWork`'s.
     static func canBacklog(status: TaskStatus?, isBlocked: Bool) -> Bool {
-        status == .pending || status == .elaborated
+        status == .pending || status == .elaborated || status == .review
     }
 
     /// Pure predicate for the "Apply changes" discuss control's availability

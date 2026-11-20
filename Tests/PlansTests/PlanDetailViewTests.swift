@@ -309,19 +309,21 @@ final class PlanDetailViewTests: XCTestCase {
 
     // MARK: - PlanDetailView.canBacklog / canRestore gating (#077 follow-up)
 
-    /// `canBacklog` is gated to `pending` / `elaborated` ONLY, and this is a
-    /// safety rule rather than a cosmetic one: `plan-backlog` auto-pauses an
+    /// `canBacklog` is gated to `pending` / `elaborated` / `review`, and this is
+    /// a safety rule rather than a cosmetic one: `plan-backlog` auto-pauses an
     /// `in-progress` / `in-review` task, which commits dirty work with
-    /// `git add -A` and checks out the default branch. Restricting the button to
-    /// the two quiescent statuses means that auto-pause path can never fire from
-    /// a single in-app click, so no click can move git state. Backlogging an
-    /// active task stays a deliberate CLI action.
+    /// `git add -A` and checks out the default branch. `review` is included
+    /// because its auto-pause is SKIPPED (the skill only pauses `in-progress` /
+    /// `in-review`), so a one-click Backlog on a `review` plan moves no git
+    /// state. `in-review` stays excluded so its auto-pause path can never fire
+    /// from a single in-app click — backlogging it stays a deliberate CLI action.
     @MainActor
-    func testCanBacklogOnlyForPendingAndElaborated() {
+    func testCanBacklogForPendingElaboratedAndReview() {
         XCTAssertTrue(PlanDetailView.canBacklog(status: .pending, isBlocked: false))
         XCTAssertTrue(PlanDetailView.canBacklog(status: .elaborated, isBlocked: false))
+        XCTAssertTrue(PlanDetailView.canBacklog(status: .review, isBlocked: false))
 
-        for status in [TaskStatus.inProgress, .review, .inReview, .completed] {
+        for status in [TaskStatus.inProgress, .inReview, .completed] {
             XCTAssertFalse(
                 PlanDetailView.canBacklog(status: status, isBlocked: false),
                 "Backlog must stay hidden for \(status.rawValue) — its auto-pause "
