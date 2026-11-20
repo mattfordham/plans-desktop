@@ -1366,7 +1366,15 @@ export const BASE_ALLOWED_TOOLS: string[] = [
   // design_context, and — added by plans-cc #057 — get_variable_defs),
   // plus the plugin-flavoured `create_session`, the "create a file
   // session" handshake des-build needs before reading Figma in a file.
-  // They are safe to allow. Do NOT add any Figma write/edit tools here.
+  // The Figma MCP ships these same read tools under two prefixes — the
+  // Dev-Mode flavour (`mcp__figma-dev-mode-mcp-server__…`) and the
+  // plugin flavour (`mcp__plugin_figma_figma__…`) — and matching here is
+  // exact-string, so both flavours of every read tool must be listed
+  // explicitly. The complete read set below is therefore screenshot,
+  // metadata, design_context, and get_variable_defs in BOTH flavours
+  // (task #127 added the four plugin twins), plus the plugin-flavoured
+  // create_session. They are safe to allow. Do NOT add any Figma
+  // write/edit tools here.
   "mcp__figma-dev-mode-mcp-server__get_screenshot",
   "mcp__figma-dev-mode-mcp-server__get_metadata",
   "mcp__figma-dev-mode-mcp-server__get_design_context",
@@ -1374,6 +1382,15 @@ export const BASE_ALLOWED_TOOLS: string[] = [
   // Plugin-flavoured Figma "create a file session" tool — des-build
   // opens a file session before it can read Figma in that file.
   "mcp__plugin_figma_figma__create_session",
+  // Plugin-flavoured twins of the four Dev-Mode read tools above
+  // (task #127). These READ-ONLY tools were being hard-denied under
+  // `permissionMode: "acceptEdits"` and surfaced as the orange caution
+  // banner. Exact-string match requires them to be enumerated here, not
+  // inferred from the Dev-Mode entries.
+  "mcp__plugin_figma_figma__get_variable_defs",
+  "mcp__plugin_figma_figma__get_screenshot",
+  "mcp__plugin_figma_figma__get_metadata",
+  "mcp__plugin_figma_figma__get_design_context",
   // Playwright tools for rendered-page verification and local
   // `/review/<slug>` interaction. plans-cc's plan-execute
   // (visual-comparison stage) and des-build (`verify <url>`) declare

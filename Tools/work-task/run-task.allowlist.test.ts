@@ -18,6 +18,10 @@ const PRESENT = [
   "mcp__playwright__browser_console_messages",
   "mcp__figma-dev-mode-mcp-server__get_variable_defs",
   "mcp__plugin_figma_figma__create_session",
+  "mcp__plugin_figma_figma__get_variable_defs",
+  "mcp__plugin_figma_figma__get_screenshot",
+  "mcp__plugin_figma_figma__get_metadata",
+  "mcp__plugin_figma_figma__get_design_context",
 ];
 
 const ABSENT = [
