@@ -391,6 +391,26 @@ extension RunMode {
         case .discuss: return "Discussing"
         }
     }
+
+    /// The lowercase action noun for a run of this mode ("execute", "refine",
+    /// …), used where copy names the KIND of run rather than its activity — e.g.
+    /// a held conversation's "the interrupted execute run" framing (#128).
+    var actionName: String {
+        switch self {
+        case .execute: return "execute"
+        case .elaborate: return "elaborate"
+        case .reElaborate, .reElaborateReview: return "refine"
+        case .review: return "review"
+        case .complete: return "complete"
+        case .capture: return "capture"
+        case .captureElaborate: return "capture & elaborate"
+        case .executeYolo: return "capture & execute"
+        case .delete: return "delete"
+        case .backlog: return "backlog"
+        case .restore: return "restore"
+        case .discuss: return "discuss"
+        }
+    }
 }
 
 /// A plain-value snapshot of one in-flight run — what the toolbar's live-runs
@@ -2039,11 +2059,12 @@ final class TaskRunner {
 
         let thread = agent.thread
         // #118: the composer always continues from the plan's single agent
-        // conversation via session LINEAGE, not the thread's own session. Resume
-        // the last segment's session when it ran in THIS directory, else start a
-        // fresh turn carrying the prior segment's summary as context.
-        let resume = agent.resumeSession(forCwd: projectPath)
-        let freshContext = agent.contextForFreshTurn(cwd: projectPath)
+        // conversation via session LINEAGE, not the thread's own session. #128:
+        // a HELD conversation (an interrupted run) wins over lineage. Resume the
+        // held / last segment's session when it lives in THIS directory, else
+        // start a fresh turn carrying the prior segment's summary as context.
+        let resume = agent.discussResume(forCwd: projectPath)
+        let freshContext = agent.freshTurnContext(cwd: projectPath)
         // `beginDiscussTurn` appends the pending turn to the thread, mirrors it
         // into the agent's transcript and enters `working(.discuss)`. Its own
         // return value (the thread's session) is ignored — lineage decides resume.
@@ -2051,7 +2072,8 @@ final class TaskRunner {
         guard thread.turns.last != nil else { return }
         // A discussion continued from a segment whose session can't be resumed
         // here carries that segment's summary as context on its first fresh turn.
-        let outgoing = DiscussionThread.question(trimmed, withReviewContext: freshContext)
+        let outgoing = DiscussionThread.question(trimmed, withContext: freshContext?.summary,
+                                                 from: freshContext?.source ?? .review)
         let taskRun = TaskRun(taskID: taskID, mode: .discuss, description: outgoing,
                               resume: resume, apply: apply)
         thread.activeRun = taskRun
@@ -2064,7 +2086,8 @@ final class TaskRunner {
             let error = taskRun.error
             // Record lineage against the directory this turn actually ran in
             // (#118), so the next composer resumes/reframes from THIS cwd.
-            agent.completeDiscussTurn(error: error, cwd: projectPath)
+            agent.completeDiscussTurn(error: error, cwd: projectPath,
+                                      resumedFrom: taskRun.resume)
             agent.thread.activeRun = nil
             if apply, error == nil {
                 onApplied?()
@@ -2090,6 +2113,15 @@ final class TaskRunner {
         agent.transcriptReset()
         inFlight?.onEvent = nil
         inFlight?.stop()
+    }
+
+    /// "Close conversation" (#128) for `taskID` in `projectPath`: a full,
+    /// idle-only reset of the plan's agent — transcript, thread, lineage AND the
+    /// held session — so the next action starts clean. Returns whether it ran
+    /// (false when there is no agent or it is busy).
+    @discardableResult
+    func closeConversation(projectPath: String, taskID: String) -> Bool {
+        agent(for: taskID, in: projectPath)?.closeConversation() ?? false
     }
 
     /// Ends the whole-project conversation for `projectPath` (#110): stops any

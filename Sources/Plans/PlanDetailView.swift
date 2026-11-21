@@ -178,7 +178,10 @@ struct PlanDetailView: View {
                 VStack(spacing: 0) {
                     planScrollView(row)
                         .frame(minHeight: 0, maxHeight: .infinity)
-                    ResizableAgentDock(projectPath: row.projectPath) { collapsed in AgentDock(row: row, collapsed: collapsed) }
+                    ResizableAgentDock(projectPath: row.projectPath) { collapsed in
+                        AgentDock(row: row, collapsed: collapsed,
+                                  onAction: { route in openDockAction(route, row: row) })
+                    }
                 }
             } else if let rowID, TaskRunner.isSyntheticCaptureID(rowID) {
                 // #117: a synthetic `capture:` selection has no backing plan yet.
@@ -267,6 +270,26 @@ struct PlanDetailView: View {
         // Runs are independent of any presentation (they can be launched straight
         // from a card), so a run survives closing the detail; stop it explicitly
         // via the sheet's Stop button or the card.
+    }
+
+    /// Opens the action bar's EXISTING modal / confirmation for a held
+    /// conversation's Continue or skill chip in the dock (#128). The modals
+    /// launch through `TaskRunner`, which resumes the held session itself, so no
+    /// launch logic is duplicated here.
+    private func openDockAction(_ route: AgentDock.ActionRoute, row: TaskRow) {
+        switch route {
+        case .elaborate: showElaborate = true
+        case .reElaborate: showReElaborate = true
+        case .reviewReElaborate: showReviewReElaborate = true
+        case .executePending: showExecutePending = true
+        case .execute: showExecute = true
+        case .review: showReview = true
+        case .complete:
+            guard let branch = row.task.branch,
+                  Self.confirmComplete(taskID: row.task.id, title: row.title,
+                                       branch: branch) else { return }
+            runner.complete(projectPath: row.projectPath, taskID: row.task.id)
+        }
     }
 
     /// The "Capturing…" placeholder (#117) for a synthetic `capture:` selection

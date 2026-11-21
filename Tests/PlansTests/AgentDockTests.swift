@@ -118,4 +118,140 @@ final class AgentDockTests: XCTestCase {
             AgentDock.initialCollapsed(projectPath: "/a/project", defaults: defaults)
         )
     }
+
+    // MARK: - Held conversation (#128 Step 6)
+
+    private let held = PlanAgent.SessionHold(id: "s-held", cwd: "/proj",
+                                             mode: .execute, summary: "midway")
+
+    @MainActor
+    private func affordances(hold: PlanAgent.SessionHold?,
+                             state: PlanAgent.AgentState = .idle,
+                             status: TaskStatus?, branch: String? = nil,
+                             isBlocked: Bool = false,
+                             isBacklogged: Bool = false) -> [AgentDock.ComposerAffordance] {
+        AgentDock.composerAffordances(hold: hold, state: state, status: status,
+                                      branch: branch, isBlocked: isBlocked,
+                                      isBacklogged: isBacklogged)
+    }
+
+    /// No hold: the composer is today's plain ask box — no Continue, no chips.
+    @MainActor
+    func testNoAffordancesWithoutHold() {
+        XCTAssertEqual(affordances(hold: nil, status: .pending), [])
+        XCTAssertEqual(affordances(hold: nil, status: .inReview, branch: "b"), [])
+    }
+
+    /// Held but busy: nothing to offer (the footer isn't the composer anyway).
+    @MainActor
+    func testNoAffordancesWhileWorking() {
+        XCTAssertEqual(affordances(hold: held, state: .working(.discuss), status: .elaborated), [])
+        XCTAssertEqual(affordances(hold: held, state: .needsInput, status: .elaborated), [])
+    }
+
+    /// An execute interrupted on an in-progress plan: Continue only — the
+    /// in-progress plan offers no other action through the shared predicates.
+    @MainActor
+    func testHeldInProgressOffersContinueOnly() {
+        XCTAssertEqual(affordances(hold: held, status: .inProgress),
+                       [.continueRun(.execute)])
+    }
+
+    @MainActor
+    func testHeldPendingOffersElaborateAndExecute() {
+        XCTAssertEqual(affordances(hold: held, status: .pending),
+                       [.continueRun(.execute), .elaborate, .execute])
+    }
+
+    @MainActor
+    func testHeldElaboratedOffersRefineAndExecute() {
+        XCTAssertEqual(affordances(hold: held, status: .elaborated),
+                       [.continueRun(.execute), .elaborate, .execute])
+    }
+
+    @MainActor
+    func testHeldInReviewOffersAllFourWhenBranched() {
+        XCTAssertEqual(affordances(hold: held, status: .inReview, branch: "feature/x"),
+                       [.continueRun(.execute), .elaborate, .execute, .review, .complete])
+        XCTAssertEqual(affordances(hold: held, status: .review, branch: "feature/x"),
+                       [.continueRun(.execute), .elaborate, .execute, .review])
+        XCTAssertEqual(affordances(hold: held, status: .inReview, branch: nil),
+                       [.continueRun(.execute), .elaborate, .execute])
+    }
+
+    /// The chips use the same gates as the action bar: blocked / backlogged
+    /// plans get no chips (Continue still offered — it resumes the held run).
+    @MainActor
+    func testBlockedOrBackloggedGetNoChips() {
+        XCTAssertEqual(affordances(hold: held, status: .elaborated, isBlocked: true),
+                       [.continueRun(.execute)])
+        XCTAssertEqual(affordances(hold: held, status: .pending, isBacklogged: true),
+                       [.continueRun(.execute)])
+    }
+
+    @MainActor
+    func testContinueNamesTheInterruptedMode() {
+        let review = PlanAgent.SessionHold(id: "s", cwd: "/proj", mode: .review, summary: nil)
+        XCTAssertEqual(affordances(hold: review, status: .inProgress), [.continueRun(.review)])
+    }
+
+    // MARK: Status pill / header
+
+    @MainActor
+    func testStatusPillShowsHeldWhenIdleAndHeld() {
+        XCTAssertEqual(AgentDock.statusPillLabel(state: .idle, isHeld: true),
+                       "Interrupted · conversation held")
+        XCTAssertEqual(AgentDock.statusPillLabel(state: .idle, isHeld: false), "Idle")
+        XCTAssertEqual(AgentDock.statusPillLabel(state: .working(.execute), isHeld: true),
+                       "Executing…")
+        XCTAssertEqual(AgentDock.statusPillLabel(state: .needsInput, isHeld: true),
+                       "Needs your answer")
+    }
+
+    @MainActor
+    func testIdleHeaderActionSwapsToCloseConversationWhileHeld() {
+        XCTAssertEqual(AgentDock.idleHeaderAction(isHeld: true), .closeConversation)
+        XCTAssertEqual(AgentDock.idleHeaderAction(isHeld: false), .newConversation)
+    }
+
+    // MARK: Routing to the existing modals
+
+    /// Each affordance routes to the SAME modal / confirmation the action bar
+    /// uses for the plan's current status.
+    @MainActor
+    func testRoutesMatchActionBarModals() {
+        XCTAssertEqual(AgentDock.route(for: .elaborate, status: .pending), .elaborate)
+        XCTAssertEqual(AgentDock.route(for: .elaborate, status: .elaborated), .reElaborate)
+        XCTAssertEqual(AgentDock.route(for: .elaborate, status: .inReview), .reviewReElaborate)
+        XCTAssertEqual(AgentDock.route(for: .execute, status: .pending), .executePending)
+        XCTAssertEqual(AgentDock.route(for: .execute, status: .elaborated), .execute)
+        XCTAssertEqual(AgentDock.route(for: .execute, status: .review), .executePending)
+        XCTAssertEqual(AgentDock.route(for: .review, status: .inReview), .review)
+        XCTAssertEqual(AgentDock.route(for: .complete, status: .inReview), .complete)
+    }
+
+    /// Continue re-launches the interrupted mode through that mode's modal,
+    /// picked by the plan's CURRENT status (an interrupted execute leaves it
+    /// in-progress, which the plain Execute modal handles).
+    @MainActor
+    func testContinueRoutesByInterruptedModeAndStatus() {
+        XCTAssertEqual(AgentDock.route(for: .continueRun(.execute), status: .inProgress), .execute)
+        XCTAssertEqual(AgentDock.route(for: .continueRun(.execute), status: .pending), .executePending)
+        XCTAssertEqual(AgentDock.route(for: .continueRun(.elaborate), status: .pending), .elaborate)
+        XCTAssertEqual(AgentDock.route(for: .continueRun(.elaborate), status: .elaborated), .reElaborate)
+        XCTAssertEqual(AgentDock.route(for: .continueRun(.reElaborate), status: .elaborated), .reElaborate)
+        XCTAssertEqual(AgentDock.route(for: .continueRun(.reElaborateReview), status: .inReview),
+                       .reviewReElaborate)
+        XCTAssertEqual(AgentDock.route(for: .continueRun(.review), status: .inReview), .review)
+        XCTAssertEqual(AgentDock.route(for: .continueRun(.complete), status: .inReview), .complete)
+    }
+
+    @MainActor
+    func testAffordanceTitles() {
+        XCTAssertEqual(AgentDock.ComposerAffordance.continueRun(.execute).title, "Continue")
+        XCTAssertEqual(AgentDock.ComposerAffordance.elaborate.title, "Elaborate")
+        XCTAssertEqual(AgentDock.ComposerAffordance.execute.title, "Execute")
+        XCTAssertEqual(AgentDock.ComposerAffordance.review.title, "Review")
+        XCTAssertEqual(AgentDock.ComposerAffordance.complete.title, "Complete…")
+    }
 }

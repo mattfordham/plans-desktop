@@ -80,6 +80,11 @@ final class PlanAgent {
         let id: String?
         let cwd: String
         let summary: String?
+        /// The mode of the run that produced this session (`nil` when unknown),
+        /// so a fresh turn's framing can name it (#128).
+        var mode: RunMode? = nil
+        /// True when that run was interrupted (stopped / abandoned while parked).
+        var interrupted: Bool = false
     }
 
     /// The held conversation (#128): the session of a run the user INTERRUPTED
@@ -207,10 +212,16 @@ final class PlanAgent {
             ? TaskRunner.resumableReviewSession(sessionID: run.sessionID,
                                                 location: run.reviewLocation)
             : run.sessionID
+        let ended = EndedRun(run)
+        let interrupted = run.wasStopped || run.endedWhileParked
         recordLineage(sessionID: sessionID,
                       cwd: run.runProjectPath ?? "",
-                      summary: run.reply)
-        hold = Self.nextHold(current: hold, endedRun: EndedRun(run),
+                      // An interrupted run rarely has a clean reply; fall back
+                      // to its last streamed text so a fresh turn has context.
+                      summary: interrupted ? ended.summary : run.reply,
+                      mode: run.mode,
+                      interrupted: interrupted)
+        hold = Self.nextHold(current: hold, endedRun: ended,
                              projectRoot: projectRoot ?? run.runProjectPath ?? "")
         state = .idle
     }
@@ -247,6 +258,47 @@ final class PlanAgent {
     func heldResume(forCwd cwd: String) -> String? {
         guard let hold, hold.cwd == cwd else { return nil }
         return hold.id
+    }
+
+    /// The pure hold rule for a finished DISCUSS turn (#128): a turn that
+    /// resumed the hold and reported a session re-points the hold at that
+    /// session (keeping the interrupted mode), so a later Continue carries the
+    /// discussion even if the CLI forked a new session id. A failed turn, a turn
+    /// that didn't resume the hold, or one with no session keeps it unchanged.
+    static func holdAfterDiscussTurn(current: SessionHold?, resumedFrom: String?,
+                                     sessionID: String?, failed: Bool) -> SessionHold? {
+        guard let current, !failed, resumedFrom == current.id,
+              let sessionID, !sessionID.isEmpty else { return current }
+        return SessionHold(id: sessionID, cwd: current.cwd, mode: current.mode,
+                           summary: current.summary)
+    }
+
+    /// The session a discuss turn in `cwd` resumes (#128): the held session
+    /// when one lives here, else the #118 lineage session.
+    func discussResume(forCwd cwd: String) -> String? {
+        heldResume(forCwd: cwd) ?? resumeSession(forCwd: cwd)
+    }
+
+    /// The summary and its framing source a FRESH discuss turn in `cwd` should
+    /// carry, or `nil` when the turn resumes a session (held or lineage) in
+    /// `cwd`, or there is nothing to carry. A hold living elsewhere frames its
+    /// summary as the interrupted run; otherwise lineage decides (an interrupted
+    /// run, a finished non-review run, or — as before — a review).
+    func freshTurnContext(cwd: String) -> (summary: String, source: DiscussionThread.ContextSource)? {
+        if heldResume(forCwd: cwd) != nil { return nil }
+        if let hold, let summary = hold.summary, !summary.isEmpty {
+            return (summary, .interruptedRun(hold.mode))
+        }
+        guard let summary = contextForFreshTurn(cwd: cwd), !summary.isEmpty,
+              let last = lastSession else { return nil }
+        switch last.mode {
+        case let mode? where last.interrupted:
+            return (summary, .interruptedRun(mode))
+        case let mode? where mode != .review && mode != .discuss:
+            return (summary, .finishedRun(mode))
+        default:
+            return (summary, .review)
+        }
     }
 
     /// "Close conversation" (#128): a full idle-only reset — transcript,
@@ -296,16 +348,23 @@ final class PlanAgent {
     /// discuss run started in), so chained discuss turns keep the lineage cwd
     /// correct — using `lastSession?.cwd` would carry over a prior review's
     /// worktree directory and make the next composer wrongly resume/reframe.
-    func completeDiscussTurn(error: String?, cwd: String = "") {
+    ///
+    /// `resumedFrom` (#128) is the session the turn resumed; when that was the
+    /// held session the hold follows the turn's session (`holdAfterDiscussTurn`).
+    func completeDiscussTurn(error: String?, cwd: String = "", resumedFrom: String? = nil) {
         guard let turnID = thread.turns.last?.id else {
             state = .idle
             return
         }
         thread.completeTurn(id: turnID, error: error)
         mirrorLastTurn()
+        let failed = error != nil || thread.turns.last?.error != nil
+        hold = Self.holdAfterDiscussTurn(current: hold, resumedFrom: resumedFrom,
+                                         sessionID: thread.sessionID, failed: failed)
         recordLineage(sessionID: thread.sessionID,
                       cwd: cwd,
-                      summary: thread.turns.last?.reply)
+                      summary: thread.turns.last?.reply,
+                      mode: .discuss)
         state = .idle
     }
 
@@ -351,9 +410,11 @@ final class PlanAgent {
     /// Records the last run/turn's session, the directory it ran in, and its
     /// clean summary for the composer's resume-or-reframe decision. An empty
     /// session id is treated as none.
-    func recordLineage(sessionID: String?, cwd: String, summary: String?) {
+    func recordLineage(sessionID: String?, cwd: String, summary: String?,
+                       mode: RunMode? = nil, interrupted: Bool = false) {
         let id = (sessionID?.isEmpty ?? true) ? nil : sessionID
-        lastSession = LastSession(id: id, cwd: cwd, summary: summary)
+        lastSession = LastSession(id: id, cwd: cwd, summary: summary,
+                                  mode: mode, interrupted: interrupted)
     }
 
     /// The session a composer running in `cwd` may resume: the lineage session

@@ -383,4 +383,47 @@ final class DiscussionThreadTests: XCTestCase {
         XCTAssertTrue(combined.hasSuffix("Why?"))
         XCTAssertNotEqual(combined, "Why?")
     }
+
+    // MARK: - Held conversation (#128 Step 5)
+
+    func testQuestionWithInterruptedRunContextNamesTheMode() {
+        let combined = DiscussionThread.question("Why?", withContext: "Got to step 2",
+                                                 from: .interruptedRun(.execute))
+        XCTAssertTrue(combined.contains("the interrupted execute run"))
+        XCTAssertFalse(combined.contains("guided plan review"))
+        XCTAssertTrue(combined.contains("Got to step 2"))
+        XCTAssertTrue(combined.hasSuffix("Why?"))
+        XCTAssertEqual(DiscussionThread.question("Why?", withContext: nil,
+                                                 from: .interruptedRun(.execute)), "Why?")
+    }
+
+    func testReviewContextWrapperKeepsReviewCopy() {
+        XCTAssertEqual(DiscussionThread.question("Why?", withReviewContext: "S"),
+                       DiscussionThread.question("Why?", withContext: "S", from: .review))
+        XCTAssertTrue(DiscussionThread.question("Why?", withReviewContext: "S")
+            .contains("guided plan review"))
+    }
+
+    func testAskInHeldPlanResumesHeldSessionOverLineage() throws {
+        let (runner, recorder) = makeRunner()
+        _ = runner.thread(projectPath: "/p", taskID: "7")
+        let agent = try XCTUnwrap(runner.agent(for: "7", in: "/p"))
+        agent.recordLineage(sessionID: "s-lineage", cwd: "/p", summary: nil)
+        agent.setHoldForTesting(PlanAgent.SessionHold(id: "s-held", cwd: "/p",
+                                                      mode: .execute, summary: "midway"))
+        runner.ask(projectPath: "/p", taskID: "7", question: "where were you?")
+        XCTAssertEqual(recorder.runs.last?.resume, "s-held")
+        XCTAssertEqual(recorder.runs.last?.description, "where were you?",
+                       "a resumed held turn carries no extra framing")
+        XCTAssertFalse(recorder.runs.last?.apply ?? true, "apply stays per-turn")
+
+        recorder.runs.last?.onEvent?(.reply(text: "here", sessionID: "s-held"))
+        recorder.finishers.last?()
+        XCTAssertEqual(agent.hold?.id, "s-held", "discuss turns keep the hold")
+        XCTAssertTrue(agent.canStartNow)
+
+        runner.ask(projectPath: "/p", taskID: "7", question: "and then?", apply: true)
+        XCTAssertEqual(recorder.runs.last?.resume, "s-held")
+        XCTAssertTrue(recorder.runs.last?.apply ?? false)
+    }
 }

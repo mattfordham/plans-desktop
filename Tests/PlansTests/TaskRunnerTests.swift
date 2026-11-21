@@ -3088,4 +3088,18 @@ final class TaskRunnerTests: XCTestCase {
         runner.run(projectPath: "/p", taskID: "7", mode: .execute, resume: "s-explicit")
         XCTAssertEqual(runRec.runs.last?.resume, "s-explicit")
     }
+
+    // MARK: - Close conversation (#128 Step 6)
+
+    @MainActor
+    func testCloseConversationClearsHoldThroughRunner() throws {
+        let runner = TaskRunner()
+        _ = runner.thread(projectPath: "/p", taskID: "7")
+        let agent = try XCTUnwrap(runner.agent(for: "7", in: "/p"))
+        agent.setHoldForTesting(PlanAgent.SessionHold(id: "s", cwd: "/p",
+                                                      mode: .execute, summary: nil))
+        XCTAssertTrue(runner.closeConversation(projectPath: "/p", taskID: "7"))
+        XCTAssertNil(agent.hold)
+        XCTAssertFalse(runner.closeConversation(projectPath: "/p", taskID: "missing"))
+    }
 }

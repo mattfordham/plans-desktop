@@ -8,7 +8,11 @@ import AppKit
 ///
 /// Three bands, top to bottom:
 /// - **Header** — a status pill (Idle / `activityVerb`… / Needs your answer) plus
-///   Stop (while the agent is working) and New conversation (while idle).
+///   Stop (while the agent is working) and New conversation (while idle). When
+///   the agent HOLDS an interrupted run's conversation (#128) the idle pill reads
+///   "Interrupted · conversation held" and Close conversation replaces New
+///   conversation; the composer then offers Continue plus the skill chips
+///   (`composerAffordances`), routed to the action bar's existing modals.
 /// - **Transcript** — the agent's unified `[AgentSegment]` list in arrival order:
 ///   a run segment as a collapsible `RunLogContents` (edge-to-edge), a discuss
 ///   turn via the shared `AgentTurnView`, and a finished guided review's
@@ -35,6 +39,11 @@ struct AgentDock: View {
     /// chevron can toggle it (#120); the container persists the open flag per
     /// project on each transition (#125).
     @Binding var collapsed: Bool
+
+    /// Routes a held conversation's Continue / skill chip (#128) to the plan
+    /// detail's EXISTING modal or confirmation for that action, so the dock
+    /// never duplicates launch logic. `nil` (capture placeholder) hides the chips.
+    var onAction: ((ActionRoute) -> Void)? = nil
 
     @Environment(PlansStore.self) private var store
     @Environment(TaskRunner.self) private var runner
@@ -75,6 +84,142 @@ struct AgentDock: View {
         case .idle:
             return canDiscuss ? .composer : .none
         }
+    }
+
+    // MARK: - Held conversation (pure, #128)
+
+    /// One affordance in a held plan's composer: Continue (re-launch the
+    /// interrupted mode, resuming the held session) or a skill chip.
+    enum ComposerAffordance: Equatable {
+        case continueRun(RunMode)
+        case elaborate
+        case execute
+        case review
+        case complete
+
+        var title: String {
+            switch self {
+            case .continueRun: return "Continue"
+            case .elaborate: return "Elaborate"
+            case .execute: return "Execute"
+            case .review: return "Review"
+            case .complete: return "Complete…"
+            }
+        }
+
+        var systemImage: String {
+            switch self {
+            case .continueRun: return "arrow.clockwise"
+            case .elaborate: return "sparkles"
+            case .execute: return "play.fill"
+            case .review: return "checklist"
+            case .complete: return "checkmark.seal"
+            }
+        }
+    }
+
+    /// The existing plan-detail entry point an affordance opens: one of the
+    /// action bar's modals, or the Complete confirmation. Each launches through
+    /// `TaskRunner`, which resumes the held session itself.
+    enum ActionRoute: Equatable {
+        case elaborate
+        case reElaborate
+        case reviewReElaborate
+        case executePending
+        case execute
+        case review
+        case complete
+    }
+
+    /// The composer's held-conversation affordances, in display order. Empty
+    /// unless the agent is idle AND holds a conversation. Continue is always
+    /// first (it resumes the interrupted run whatever the plan's status); the
+    /// skill chips use the SAME `PlanDetailView` predicates as the action bar,
+    /// so a chip shows exactly when its action-bar button would. Pure (#096: no
+    /// measurement) so the layout is unit-testable.
+    static func composerAffordances(hold: PlanAgent.SessionHold?,
+                                    state: PlanAgent.AgentState,
+                                    status: TaskStatus?, branch: String?,
+                                    isBlocked: Bool,
+                                    isBacklogged: Bool) -> [ComposerAffordance] {
+        guard let hold, state == .idle else { return [] }
+        var result: [ComposerAffordance] = [.continueRun(hold.mode)]
+        if PlanDetailView.canElaborate(status: status, isBlocked: isBlocked, isBacklogged: isBacklogged)
+            || PlanDetailView.canReElaborate(status: status, isBlocked: isBlocked, isBacklogged: isBacklogged)
+            || PlanDetailView.canReElaborateReview(status: status, isBlocked: isBlocked, isBacklogged: isBacklogged) {
+            result.append(.elaborate)
+        }
+        if PlanDetailView.canExecutePending(status: status, isBlocked: isBlocked, isBacklogged: isBacklogged)
+            || PlanDetailView.canWork(status: status, isBlocked: isBlocked, isBacklogged: isBacklogged)
+            || PlanDetailView.canExecuteReview(status: status, isBlocked: isBlocked, isBacklogged: isBacklogged) {
+            result.append(.execute)
+        }
+        // Idle agent ⇒ no live run, so `hasLiveRun` is false here.
+        if PlanDetailView.canReview(status: status, branch: branch, isBlocked: isBlocked,
+                                    isBacklogged: isBacklogged, hasLiveRun: false) {
+            result.append(.review)
+        }
+        if PlanDetailView.canComplete(status: status, branch: branch, isBlocked: isBlocked,
+                                      isBacklogged: isBacklogged, hasLiveRun: false) {
+            result.append(.complete)
+        }
+        return result
+    }
+
+    /// The modal/confirmation `affordance` opens for a plan in `status` — the
+    /// same one the action bar's button for that status opens. Continue maps
+    /// the interrupted mode onto its family's modal for the CURRENT status (an
+    /// interrupted execute leaves the plan in-progress → the plain Execute modal).
+    static func route(for affordance: ComposerAffordance, status: TaskStatus?) -> ActionRoute {
+        let inReview = status == .review || status == .inReview
+        func elaborateRoute(fallback: ActionRoute) -> ActionRoute {
+            switch status {
+            case .pending: return .elaborate
+            case .elaborated: return .reElaborate
+            case .review, .inReview: return .reviewReElaborate
+            default: return fallback
+            }
+        }
+        func executeRoute() -> ActionRoute {
+            (status == .pending || inReview) ? .executePending : .execute
+        }
+        switch affordance {
+        case .elaborate: return elaborateRoute(fallback: .elaborate)
+        case .execute: return executeRoute()
+        case .review: return .review
+        case .complete: return .complete
+        case let .continueRun(mode):
+            switch mode {
+            case .elaborate: return elaborateRoute(fallback: .elaborate)
+            case .reElaborate: return elaborateRoute(fallback: .reElaborate)
+            case .reElaborateReview: return elaborateRoute(fallback: .reviewReElaborate)
+            case .review: return .review
+            case .complete: return .complete
+            default: return executeRoute()
+            }
+        }
+    }
+
+    /// The status pill's text: "Interrupted · conversation held" when idle and
+    /// holding an interrupted run's session, else Idle / `activityVerb`… /
+    /// Needs your answer.
+    static func statusPillLabel(state: PlanAgent.AgentState, isHeld: Bool) -> String {
+        switch state {
+        case .idle: return isHeld ? "Interrupted · conversation held" : "Idle"
+        case let .working(mode): return "\(mode.activityVerb)…"
+        case .needsInput: return "Needs your answer"
+        }
+    }
+
+    /// The idle header's single action: Close conversation while held (it
+    /// replaces New conversation), else New conversation.
+    enum IdleHeaderAction: Equatable {
+        case newConversation
+        case closeConversation
+    }
+
+    static func idleHeaderAction(isHeld: Bool) -> IdleHeaderAction {
+        isHeld ? .closeConversation : .newConversation
     }
 
     // MARK: - Collapse (pure)
@@ -238,14 +383,29 @@ struct AgentDock: View {
                 }
                 .controlSize(.small)
             case .idle:
-                Button {
-                    runner.resetDiscussion(projectPath: rowProjectPath, taskID: rowTaskID)
-                } label: {
-                    Label("New conversation", systemImage: "square.and.pencil")
+                switch Self.idleHeaderAction(isHeld: isHeld) {
+                case .closeConversation:
+                    // #128: one obvious click ends the held conversation so the
+                    // next action starts clean.
+                    Button {
+                        runner.closeConversation(projectPath: rowProjectPath, taskID: rowTaskID)
+                    } label: {
+                        Label("Close conversation", systemImage: "xmark.circle")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(row == nil)
+                    .help("End the interrupted run's conversation — the next action starts clean")
+                case .newConversation:
+                    Button {
+                        runner.resetDiscussion(projectPath: rowProjectPath, taskID: rowTaskID)
+                    } label: {
+                        Label("New conversation", systemImage: "square.and.pencil")
+                    }
+                    .controlSize(.small)
+                    .disabled(row == nil)
+                    .help("Clear the conversation with this plan's agent")
                 }
-                .controlSize(.small)
-                .disabled(row == nil)
-                .help("Clear the conversation with this plan's agent")
             }
         }
         .padding(.horizontal, 16)
@@ -260,16 +420,21 @@ struct AgentDock: View {
         .accessibilityAddTraits(.isButton)
     }
 
-    /// Idle / `activityVerb`… / Needs your answer, tinted by state.
+    /// Whether the plan's agent holds an interrupted run's conversation (#128).
+    private var isHeld: Bool { agent?.hold != nil }
+
+    /// Idle / Interrupted · conversation held / `activityVerb`… / Needs your
+    /// answer (`statusPillLabel`), tinted by state.
     private var statusPill: some View {
-        let (label, color, spinner): (String, Color, Bool) = {
+        let label = Self.statusPillLabel(state: agentState, isHeld: isHeld)
+        let (color, spinner): (Color, Bool) = {
             switch agentState {
             case .idle:
-                return ("Idle", .secondary, false)
-            case let .working(mode):
-                return ("\(mode.activityVerb)…", TaskStatus.inProgress.glanceColor, true)
+                return (isHeld ? .orange : .secondary, false)
+            case .working:
+                return (TaskStatus.inProgress.glanceColor, true)
             case .needsInput:
-                return ("Needs your answer", .orange, false)
+                return (.orange, false)
             }
         }()
         return HStack(spacing: 6) {
@@ -527,52 +692,101 @@ struct AgentDock: View {
         let canApply = PlanDetailView.canApplyViaDiscussion(status: row.task.status,
                                                            isBlocked: row.task.isBlocked,
                                                            isBacklogged: row.task.isBacklogged)
+        let affordances = onAction == nil ? [] : Self.composerAffordances(
+            hold: agent?.hold, state: agentState, status: row.task.status,
+            branch: row.task.branch, isBlocked: row.task.isBlocked,
+            isBacklogged: row.task.isBacklogged)
         return AnyView(
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("Ask about this plan…", text: $discussText, axis: .vertical)
-                    .lineLimit(1...6)
-                    .textFieldStyle(.plain)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .disabled(isBusy)
-                    .onSubmit { submit(row) }
-
-                if canApply {
-                    Button {
-                        submitApply(row)
-                    } label: {
-                        Image(systemName: "square.and.pencil")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend)
-                    .opacity(canSend ? 1 : 0.4)
-                    .help("Apply changes to this plan")
+            VStack(alignment: .leading, spacing: 0) {
+                if !affordances.isEmpty {
+                    heldActions(affordances, row: row)
                 }
+                composerField(row, isBusy: isBusy, canSend: canSend, canApply: canApply)
+            }
+        )
+    }
 
-                Button {
-                    submit(row)
+    /// The held conversation's Continue + skill chips (#128), above the field.
+    /// Each opens the action bar's existing modal / confirmation via `onAction`;
+    /// the runner resumes the held session on launch.
+    private func heldActions(_ affordances: [ComposerAffordance], row: TaskRow) -> some View {
+        HStack(spacing: 8) {
+            ForEach(affordances, id: \.title) { affordance in
+                let button = Button {
+                    onAction?(Self.route(for: affordance, status: row.task.status))
                 } label: {
-                    Image(systemName: "return")
+                    Label(affordance.title, systemImage: affordance.systemImage)
+                }
+                .controlSize(.small)
+                .help(Self.affordanceHelp(affordance))
+                if case .continueRun = affordance {
+                    button.buttonStyle(.borderedProminent)
+                } else {
+                    button.buttonStyle(.bordered)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+    }
+
+    private static func affordanceHelp(_ affordance: ComposerAffordance) -> String {
+        switch affordance {
+        case let .continueRun(mode):
+            return "Carry on the interrupted \(mode.actionName) run in the same conversation"
+        default:
+            return "Run \(affordance.title.replacingOccurrences(of: "…", with: "")) in the held conversation"
+        }
+    }
+
+    private func composerField(_ row: TaskRow, isBusy: Bool, canSend: Bool,
+                               canApply: Bool) -> some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField(isHeld ? "Discuss the interrupted run…" : "Ask about this plan…",
+                      text: $discussText, axis: .vertical)
+                .lineLimit(1...6)
+                .textFieldStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .disabled(isBusy)
+                .onSubmit { submit(row) }
+
+            if canApply {
+                Button {
+                    submitApply(row)
+                } label: {
+                    Image(systemName: "square.and.pencil")
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
                 .opacity(canSend ? 1 : 0.4)
-                .help("Send")
+                .help("Apply changes to this plan")
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(Color(nsColor: .textBackgroundColor))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
-            )
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+
+            Button {
+                submit(row)
+            } label: {
+                Image(systemName: "return")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .opacity(canSend ? 1 : 0.4)
+            .help("Send")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color(nsColor: .textBackgroundColor))
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
+        )
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 
     private func submit(_ row: TaskRow) {

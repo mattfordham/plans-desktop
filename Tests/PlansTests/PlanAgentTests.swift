@@ -449,4 +449,72 @@ final class PlanAgentTests: XCTestCase {
         XCTAssertEqual(agent.heldResume(forCwd: "/proj"), "s-held")
         XCTAssertNil(agent.heldResume(forCwd: "/other"))
     }
+
+    // MARK: - Held discuss turns (#128 Step 5)
+
+    /// A discuss turn resumes the HELD session in its directory, preferring it
+    /// over the #118 lineage session.
+    func testDiscussResumePrefersHoldOverLineage() {
+        let agent = PlanAgent()
+        agent.recordLineage(sessionID: "s-lineage", cwd: "/proj", summary: nil)
+        XCTAssertEqual(agent.discussResume(forCwd: "/proj"), "s-lineage")
+        agent.setHoldForTesting(held)
+        XCTAssertEqual(agent.discussResume(forCwd: "/proj"), "s-held")
+        XCTAssertNil(agent.freshTurnContext(cwd: "/proj"),
+                     "a resumed held session needs no extra context")
+    }
+
+    /// The pure hold rule for a finished discuss turn: a turn that resumed the
+    /// hold and reported a (possibly new) session re-points the hold at it so
+    /// Continue carries the discussion; anything else keeps the hold as it was.
+    func testHoldAfterDiscussTurn() {
+        XCTAssertNil(PlanAgent.holdAfterDiscussTurn(current: nil, resumedFrom: "x",
+                                                    sessionID: "y", failed: false))
+        XCTAssertEqual(PlanAgent.holdAfterDiscussTurn(current: held, resumedFrom: "s-held",
+                                                      sessionID: "s-new", failed: false)?.id,
+                       "s-new")
+        XCTAssertEqual(PlanAgent.holdAfterDiscussTurn(current: held, resumedFrom: "s-held",
+                                                      sessionID: "s-new", failed: false)?.mode,
+                       .execute, "the interrupted mode is preserved")
+        XCTAssertEqual(PlanAgent.holdAfterDiscussTurn(current: held, resumedFrom: "s-held",
+                                                      sessionID: "s-new", failed: true), held)
+        XCTAssertEqual(PlanAgent.holdAfterDiscussTurn(current: held, resumedFrom: "other",
+                                                      sessionID: "s-new", failed: false), held)
+        XCTAssertEqual(PlanAgent.holdAfterDiscussTurn(current: held, resumedFrom: "s-held",
+                                                      sessionID: nil, failed: false), held)
+    }
+
+    func testHeldDiscussTurnRepointsHoldAtItsSession() {
+        let agent = PlanAgent()
+        agent.setHoldForTesting(held)
+        _ = agent.beginDiscussTurn(question: "why?", apply: false)
+        agent.applyDiscussEvent(.reply(text: "because", sessionID: "s-forked"))
+        agent.completeDiscussTurn(error: nil, cwd: "/proj", resumedFrom: "s-held")
+        XCTAssertEqual(agent.hold?.id, "s-forked")
+        XCTAssertEqual(agent.hold?.mode, .execute)
+    }
+
+    /// A run interrupted before it reported any session sets no hold, so a fresh
+    /// turn carries its summary framed as the interrupted <mode> run.
+    func testFreshTurnContextNamesInterruptedRun() {
+        let agent = PlanAgent()
+        let run = TaskRun(taskID: "7", mode: .execute)
+        _ = agent.beginRunSegment(run)
+        run.markRunningForTesting(projectPath: "/proj")
+        run.ingestForTesting(#"{"kind":"text","chunk":"halfway there"}"# + "\n")
+        run.stop()
+        agent.completeRunSegment(run, projectRoot: "/proj")
+        XCTAssertNil(agent.hold)
+        let context = agent.freshTurnContext(cwd: "/proj")
+        XCTAssertEqual(context?.summary, "halfway there")
+        XCTAssertEqual(context?.source, .interruptedRun(.execute))
+    }
+
+    /// A kept review (session not resumable here) frames its summary as a review.
+    func testFreshTurnContextForReviewLineage() {
+        let agent = PlanAgent()
+        agent.recordLineage(sessionID: "s", cwd: "/worktree", summary: "LGTM", mode: .review)
+        XCTAssertEqual(agent.freshTurnContext(cwd: "/proj")?.source, .review)
+        XCTAssertEqual(agent.freshTurnContext(cwd: "/proj")?.summary, "LGTM")
+    }
 }

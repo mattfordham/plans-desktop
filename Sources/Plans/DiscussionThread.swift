@@ -53,21 +53,44 @@ final class DiscussionThread {
         return resume
     }
 
+    /// Where a fresh turn's carried-over context came from, so the framing names
+    /// it accurately (#128): a guided review, a run the user interrupted, or a
+    /// run that finished.
+    enum ContextSource: Equatable {
+        case review
+        case interruptedRun(RunMode)
+        case finishedRun(RunMode)
+    }
+
     /// The question actually sent to the agent: `question` alone, or prefixed by
     /// the guided review's summary when a discussion continues a review whose
     /// session can't be resumed. Pure so the framing is testable.
     nonisolated static func question(_ question: String,
                                      withReviewContext context: String?) -> String {
+        Self.question(question, withContext: context, from: .review)
+    }
+
+    /// The question actually sent to the agent: `question` alone, or prefixed by
+    /// a prior segment's `context` (its summary) framed by `source`, for a fresh
+    /// turn whose prior session can't be resumed here. Pure so it is testable.
+    nonisolated static func question(_ question: String, withContext context: String?,
+                                     from source: ContextSource) -> String {
         guard let context, !context.isEmpty else { return question }
-        return [
-            "Context: this discussion continues a guided plan review that just finished.",
-            "The reviewer's final summary was:",
-            "",
-            context,
-            "",
-            "The user's question:",
-            question,
-        ].joined(separator: "\n")
+        let lead: [String]
+        switch source {
+        case .review:
+            lead = ["Context: this discussion continues a guided plan review that just finished.",
+                    "The reviewer's final summary was:"]
+        case let .interruptedRun(mode):
+            let opening: String = "Context: this discussion continues the interrupted "
+                + "\(mode.actionName) run, which the user stopped before it finished."
+            lead = [opening, "Where the run had got to:"]
+        case let .finishedRun(mode):
+            lead = ["Context: this discussion continues the \(mode.actionName) run that just finished.",
+                    "Its final summary was:"]
+        }
+        let body: [String] = ["", context, "", "The user's question:", question]
+        return (lead + body).joined(separator: "\n")
     }
 
     /// Folds one runner event into the last turn.
