@@ -178,7 +178,7 @@ struct PlanDetailView: View {
                 VStack(spacing: 0) {
                     planScrollView(row)
                         .frame(minHeight: 0, maxHeight: .infinity)
-                    ResizableAgentDock(projectPath: row.projectPath) { collapsed in
+                    ResizableAgentDock(projectPath: row.projectPath, taskID: row.task.id) { collapsed in
                         AgentDock(row: row, collapsed: collapsed,
                                   onAction: { route in openDockAction(route, row: row) })
                     }
@@ -320,7 +320,7 @@ struct PlanDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(28)
             Spacer(minLength: 0)
-            ResizableAgentDock(projectPath: captureRun?.runProjectPath ?? "") { collapsed in AgentDock(row: nil, captureRun: captureRun, collapsed: collapsed) }
+            ResizableAgentDock(projectPath: captureRun?.runProjectPath ?? "", taskID: captureRun?.taskID ?? "") { collapsed in AgentDock(row: nil, captureRun: captureRun, collapsed: collapsed) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

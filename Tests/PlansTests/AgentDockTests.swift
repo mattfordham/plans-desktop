@@ -57,65 +57,87 @@ final class AgentDockTests: XCTestCase {
         try super.tearDownWithError()
     }
 
-    func testDockOpenedKeyIsNamespacedPerProject() {
+    func testDockOpenedKeyIsNamespacedPerPlan() {
         XCTAssertEqual(
-            AgentDock.dockOpenedKey(projectPath: "/a/project"),
-            "agentDockOpened:/a/project"
+            AgentDock.dockOpenedKey(projectPath: "/a/project", taskID: "1"),
+            "agentDockOpened:/a/project#1"
         )
+        // Distinct by project (same taskID).
         XCTAssertNotEqual(
-            AgentDock.dockOpenedKey(projectPath: "/a/project"),
-            AgentDock.dockOpenedKey(projectPath: "/b/project")
+            AgentDock.dockOpenedKey(projectPath: "/a/project", taskID: "1"),
+            AgentDock.dockOpenedKey(projectPath: "/b/project", taskID: "1")
+        )
+        // Distinct by taskID (same project).
+        XCTAssertNotEqual(
+            AgentDock.dockOpenedKey(projectPath: "/a/project", taskID: "1"),
+            AgentDock.dockOpenedKey(projectPath: "/a/project", taskID: "2")
         )
     }
 
     func testDockWasOpenedDefaultsFalseWhenUnset() {
         XCTAssertFalse(
-            AgentDock.dockWasOpened(projectPath: "/a/project", defaults: defaults)
+            AgentDock.dockWasOpened(projectPath: "/a/project", taskID: "1", defaults: defaults)
         )
     }
 
     func testSetDockOpenedTruePersistsTheFlag() {
-        AgentDock.setDockOpened(true, projectPath: "/a/project", defaults: defaults)
+        AgentDock.setDockOpened(true, projectPath: "/a/project", taskID: "1", defaults: defaults)
         XCTAssertTrue(
-            AgentDock.dockWasOpened(projectPath: "/a/project", defaults: defaults)
+            AgentDock.dockWasOpened(projectPath: "/a/project", taskID: "1", defaults: defaults)
         )
     }
 
-    /// Collapsing (setting opened = false) REMOVES the key, returning the project
+    /// Collapsing (setting opened = false) REMOVES the key, returning the plan
     /// to the collapsed-by-default state rather than storing a sticky `false`.
     func testSetDockOpenedFalseRemovesTheFlag() {
-        AgentDock.setDockOpened(true, projectPath: "/a/project", defaults: defaults)
-        AgentDock.setDockOpened(false, projectPath: "/a/project", defaults: defaults)
+        AgentDock.setDockOpened(true, projectPath: "/a/project", taskID: "1", defaults: defaults)
+        AgentDock.setDockOpened(false, projectPath: "/a/project", taskID: "1", defaults: defaults)
         XCTAssertFalse(
-            AgentDock.dockWasOpened(projectPath: "/a/project", defaults: defaults)
+            AgentDock.dockWasOpened(projectPath: "/a/project", taskID: "1", defaults: defaults)
         )
         XCTAssertNil(
-            defaults.object(forKey: AgentDock.dockOpenedKey(projectPath: "/a/project"))
+            defaults.object(forKey: AgentDock.dockOpenedKey(projectPath: "/a/project", taskID: "1"))
         )
     }
 
     func testPerProjectFlagsAreIndependent() {
-        AgentDock.setDockOpened(true, projectPath: "/a/project", defaults: defaults)
+        AgentDock.setDockOpened(true, projectPath: "/a/project", taskID: "1", defaults: defaults)
         XCTAssertTrue(
-            AgentDock.dockWasOpened(projectPath: "/a/project", defaults: defaults)
+            AgentDock.dockWasOpened(projectPath: "/a/project", taskID: "1", defaults: defaults)
         )
         XCTAssertFalse(
-            AgentDock.dockWasOpened(projectPath: "/b/project", defaults: defaults)
+            AgentDock.dockWasOpened(projectPath: "/b/project", taskID: "1", defaults: defaults)
         )
     }
 
-    /// Collapsed-by-default: a project the user never opened is collapsed.
+    /// The core #130 regression: two plans in the SAME project keep INDEPENDENT
+    /// open flags. Opening the dock for one plan must NOT open it for a sibling.
+    func testPerPlanFlagsAreIndependentWithinAProject() {
+        AgentDock.setDockOpened(true, projectPath: "/a/project", taskID: "1", defaults: defaults)
+        XCTAssertTrue(
+            AgentDock.dockWasOpened(projectPath: "/a/project", taskID: "1", defaults: defaults)
+        )
+        XCTAssertFalse(
+            AgentDock.dockWasOpened(projectPath: "/a/project", taskID: "2", defaults: defaults)
+        )
+        // And the sibling stays collapsed-by-default.
+        XCTAssertTrue(
+            AgentDock.initialCollapsed(projectPath: "/a/project", taskID: "2", defaults: defaults)
+        )
+    }
+
+    /// Collapsed-by-default: a plan the user never opened is collapsed.
     func testInitialCollapsedTrueWhenNeverOpened() {
         XCTAssertTrue(
-            AgentDock.initialCollapsed(projectPath: "/a/project", defaults: defaults)
+            AgentDock.initialCollapsed(projectPath: "/a/project", taskID: "1", defaults: defaults)
         )
     }
 
-    /// Once opened, a project is no longer collapsed by default.
+    /// Once opened, a plan is no longer collapsed by default.
     func testInitialCollapsedFalseAfterOpened() {
-        AgentDock.setDockOpened(true, projectPath: "/a/project", defaults: defaults)
+        AgentDock.setDockOpened(true, projectPath: "/a/project", taskID: "1", defaults: defaults)
         XCTAssertFalse(
-            AgentDock.initialCollapsed(projectPath: "/a/project", defaults: defaults)
+            AgentDock.initialCollapsed(projectPath: "/a/project", taskID: "1", defaults: defaults)
         )
     }
 

@@ -1390,30 +1390,6 @@ final class PlanDetailViewTests: XCTestCase {
                        .question(composer: false))
     }
 
-    // MARK: - AgentDock.shouldAutoExpand (#120 — collapsible dock auto-expand)
-
-    /// An idle agent should NOT auto-expand the collapsed dock — only live
-    /// activity pulls the panel open.
-    @MainActor
-    func testShouldAutoExpandIdleIsFalse() {
-        XCTAssertFalse(AgentDock.shouldAutoExpand(for: .idle))
-    }
-
-    /// Any working mode (execute / refine / review / discuss / …) auto-expands
-    /// the collapsed dock so the user sees the action it kicked off.
-    @MainActor
-    func testShouldAutoExpandWorkingIsTrue() {
-        XCTAssertTrue(AgentDock.shouldAutoExpand(for: .working(.execute)))
-        XCTAssertTrue(AgentDock.shouldAutoExpand(for: .working(.review)))
-        XCTAssertTrue(AgentDock.shouldAutoExpand(for: .working(.discuss)))
-    }
-
-    /// A needs-input agent auto-expands so the parked question is visible to answer.
-    @MainActor
-    func testShouldAutoExpandNeedsInputIsTrue() {
-        XCTAssertTrue(AgentDock.shouldAutoExpand(for: .needsInput))
-    }
-
     /// A collapsed dock must NOT claim unbounded height: the container drops its
     /// `maxHeight` cap when collapsed and has `layoutPriority(1)`, so an infinite
     /// frame would swallow the whole column and squeeze the plan body to zero.
