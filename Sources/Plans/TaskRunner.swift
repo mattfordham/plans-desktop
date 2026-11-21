@@ -1628,6 +1628,14 @@ final class TaskRunner {
         let onFinish: () -> Void = { [weak self, weak agent, weak run] in
             guard let agent, let run else { return }
             agent.completeRunSegment(run, projectRoot: projectPath)
+            // #128 review: a composer message sent while this run was live
+            // stopped it; launch that discuss turn now that the agent is idle and
+            // `nextHold` has held the stopped run's session.
+            if let queued = agent.takeQueuedSend() {
+                self?.launchDiscuss(agent: agent, projectPath: queued.projectPath,
+                                    taskID: queued.taskID, question: queued.question,
+                                    apply: queued.apply, onApplied: queued.onApplied)
+            }
             self?.onAnyRunFinished?(projectPath)
         }
         run.onEvent = { [weak agent, weak run] _ in
@@ -1982,6 +1990,54 @@ final class TaskRunner {
         let agent = agentOrCreate(key: Self.runKey(projectPath: projectPath, taskID: taskID))
         launchDiscuss(agent: agent, projectPath: projectPath, taskID: taskID,
                       question: question, apply: apply, onApplied: onApplied)
+    }
+
+    /// Sends a composer message for the plan (#128 review): the composer stays
+    /// live while the agent works, and sending interrupts first.
+    ///
+    /// The pure `PlanAgent.sendDisposition` decides:
+    /// - idle → the discuss turn launches now (exactly `ask`);
+    /// - a live non-discuss run (working or parked on a question) → the message
+    ///   is queued on the agent and the run is stopped; the run's finish path
+    ///   launches it once `nextHold` has held the stopped session, so the turn
+    ///   resumes it (no hold when the run never reported a session — the turn
+    ///   then falls back to the ordinary `discussResume`);
+    /// - a live discuss turn → it is cancelled and the new turn is sent in the
+    ///   same thread;
+    /// - otherwise (busy with nothing to interrupt, or already queued) → refused.
+    ///
+    /// `apply` stays per-turn. Returns whether the message was accepted, so the
+    /// composer only clears its text when it was.
+    @discardableResult
+    func send(projectPath: String, taskID: String, question: String,
+              apply: Bool = false, onApplied: (() -> Void)? = nil) -> Bool {
+        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let agent = agentOrCreate(key: Self.runKey(projectPath: projectPath, taskID: taskID))
+        let disposition = PlanAgent.sendDisposition(
+            state: agent.state,
+            hasLiveRun: agent.currentRun?.isRunning ?? false,
+            hasLiveDiscussTurn: agent.activeDiscussRun != nil,
+            hasQueuedSend: agent.queuedSend != nil)
+        switch disposition {
+        case .launchNow:
+            launchDiscuss(agent: agent, projectPath: projectPath, taskID: taskID,
+                          question: trimmed, apply: apply, onApplied: onApplied)
+            return true
+        case .interruptRunThenLaunch:
+            agent.queueSend(PlanAgent.QueuedSend(question: trimmed, apply: apply,
+                                                 projectPath: projectPath, taskID: taskID,
+                                                 onApplied: onApplied))
+            agent.currentRun?.stop()
+            return true
+        case .cancelTurnThenLaunch:
+            cancelDiscussionTurn(projectPath: projectPath, taskID: taskID)
+            launchDiscuss(agent: agent, projectPath: projectPath, taskID: taskID,
+                          question: trimmed, apply: apply, onApplied: onApplied)
+            return true
+        case .refused:
+            return false
+        }
     }
 
     /// Asks `question` about the WHOLE project (no task), launching a `.discuss`

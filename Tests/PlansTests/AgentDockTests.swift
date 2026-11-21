@@ -125,77 +125,108 @@ final class AgentDockTests: XCTestCase {
                                              mode: .execute, summary: "midway")
 
     @MainActor
-    private func affordances(hold: PlanAgent.SessionHold?,
-                             state: PlanAgent.AgentState = .idle,
-                             status: TaskStatus?, branch: String? = nil,
-                             isBlocked: Bool = false,
-                             isBacklogged: Bool = false) -> [AgentDock.ComposerAffordance] {
-        AgentDock.composerAffordances(hold: hold, state: state, status: status,
+    private func buttons(hold: PlanAgent.SessionHold?,
+                         state: PlanAgent.AgentState = .idle,
+                         status: TaskStatus?, branch: String? = nil,
+                         isBlocked: Bool = false,
+                         isBacklogged: Bool = false,
+                         hasConversation: Bool = false) -> [AgentDock.ConversationButton] {
+        AgentDock.conversationButtons(hold: hold, state: state, status: status,
                                       branch: branch, isBlocked: isBlocked,
-                                      isBacklogged: isBacklogged)
+                                      isBacklogged: isBacklogged,
+                                      hasConversation: hasConversation)
     }
 
-    /// No hold: the composer is today's plain ask box — no Continue, no chips.
+    /// No hold and nothing to clear: the row is empty (a plain ask box).
     @MainActor
-    func testNoAffordancesWithoutHold() {
-        XCTAssertEqual(affordances(hold: nil, status: .pending), [])
-        XCTAssertEqual(affordances(hold: nil, status: .inReview, branch: "b"), [])
+    func testNoButtonsWithoutHoldOrConversation() {
+        XCTAssertEqual(buttons(hold: nil, status: .pending), [])
+        XCTAssertEqual(buttons(hold: nil, status: .inReview, branch: "b"), [])
     }
 
-    /// Held but busy: nothing to offer (the footer isn't the composer anyway).
+    /// No hold but an existing conversation: New conversation clears it.
     @MainActor
-    func testNoAffordancesWhileWorking() {
-        XCTAssertEqual(affordances(hold: held, state: .working(.discuss), status: .elaborated), [])
-        XCTAssertEqual(affordances(hold: held, state: .needsInput, status: .elaborated), [])
+    func testNewConversationWhenIdleUnheldWithConversation() {
+        XCTAssertEqual(buttons(hold: nil, status: .pending, hasConversation: true),
+                       [.newConversation])
     }
 
-    /// An execute interrupted on an in-progress plan: Continue only — the
-    /// in-progress plan offers no other action through the shared predicates.
+    /// While the agent works or is parked on a question, the row is just Stop —
+    /// whether or not a conversation is held.
     @MainActor
-    func testHeldInProgressOffersContinueOnly() {
-        XCTAssertEqual(affordances(hold: held, status: .inProgress),
-                       [.continueRun(.execute)])
+    func testStopOnlyWhileWorkingOrParked() {
+        XCTAssertEqual(buttons(hold: held, state: .working(.discuss), status: .elaborated,
+                               hasConversation: true), [.stop])
+        XCTAssertEqual(buttons(hold: nil, state: .working(.execute), status: .elaborated), [.stop])
+        XCTAssertEqual(buttons(hold: held, state: .needsInput, status: .elaborated), [.stop])
+    }
+
+    /// An execute interrupted on an in-progress plan: Continue, then Close
+    /// conversation — the in-progress plan offers no other action through the
+    /// shared predicates.
+    @MainActor
+    func testHeldInProgressOffersContinueAndClose() {
+        XCTAssertEqual(buttons(hold: held, status: .inProgress),
+                       [.continueRun(.execute), .closeConversation])
+    }
+
+    /// Close conversation replaces New conversation while held.
+    @MainActor
+    func testHeldNeverOffersNewConversation() {
+        XCTAssertEqual(buttons(hold: held, status: .inProgress, hasConversation: true),
+                       [.continueRun(.execute), .closeConversation])
     }
 
     @MainActor
     func testHeldPendingOffersElaborateAndExecute() {
-        XCTAssertEqual(affordances(hold: held, status: .pending),
-                       [.continueRun(.execute), .elaborate, .execute])
+        XCTAssertEqual(buttons(hold: held, status: .pending),
+                       [.continueRun(.execute), .elaborate, .execute, .closeConversation])
     }
 
     @MainActor
     func testHeldElaboratedOffersRefineAndExecute() {
-        XCTAssertEqual(affordances(hold: held, status: .elaborated),
-                       [.continueRun(.execute), .elaborate, .execute])
+        XCTAssertEqual(buttons(hold: held, status: .elaborated),
+                       [.continueRun(.execute), .elaborate, .execute, .closeConversation])
     }
 
     @MainActor
     func testHeldInReviewOffersAllFourWhenBranched() {
-        XCTAssertEqual(affordances(hold: held, status: .inReview, branch: "feature/x"),
-                       [.continueRun(.execute), .elaborate, .execute, .review, .complete])
-        XCTAssertEqual(affordances(hold: held, status: .review, branch: "feature/x"),
-                       [.continueRun(.execute), .elaborate, .execute, .review])
-        XCTAssertEqual(affordances(hold: held, status: .inReview, branch: nil),
-                       [.continueRun(.execute), .elaborate, .execute])
+        XCTAssertEqual(buttons(hold: held, status: .inReview, branch: "feature/x"),
+                       [.continueRun(.execute), .elaborate, .execute, .review, .complete,
+                        .closeConversation])
+        XCTAssertEqual(buttons(hold: held, status: .review, branch: "feature/x"),
+                       [.continueRun(.execute), .elaborate, .execute, .review, .closeConversation])
+        XCTAssertEqual(buttons(hold: held, status: .inReview, branch: nil),
+                       [.continueRun(.execute), .elaborate, .execute, .closeConversation])
     }
 
     /// The chips use the same gates as the action bar: blocked / backlogged
     /// plans get no chips (Continue still offered — it resumes the held run).
     @MainActor
     func testBlockedOrBackloggedGetNoChips() {
-        XCTAssertEqual(affordances(hold: held, status: .elaborated, isBlocked: true),
-                       [.continueRun(.execute)])
-        XCTAssertEqual(affordances(hold: held, status: .pending, isBacklogged: true),
-                       [.continueRun(.execute)])
+        XCTAssertEqual(buttons(hold: held, status: .elaborated, isBlocked: true),
+                       [.continueRun(.execute), .closeConversation])
+        XCTAssertEqual(buttons(hold: held, status: .pending, isBacklogged: true),
+                       [.continueRun(.execute), .closeConversation])
     }
 
     @MainActor
     func testContinueNamesTheInterruptedMode() {
         let review = PlanAgent.SessionHold(id: "s", cwd: "/proj", mode: .review, summary: nil)
-        XCTAssertEqual(affordances(hold: review, status: .inProgress), [.continueRun(.review)])
+        XCTAssertEqual(buttons(hold: review, status: .inProgress),
+                       [.continueRun(.review), .closeConversation])
     }
 
-    // MARK: Status pill / header
+    /// Only the skill chips (and Continue) route to an action-bar modal; Stop,
+    /// Close and New conversation act on the agent directly.
+    @MainActor
+    func testConversationControlsHaveNoRoute() {
+        XCTAssertNil(AgentDock.route(for: .stop, status: .inProgress))
+        XCTAssertNil(AgentDock.route(for: .closeConversation, status: .inProgress))
+        XCTAssertNil(AgentDock.route(for: .newConversation, status: .inProgress))
+    }
+
+    // MARK: Status pill
 
     @MainActor
     func testStatusPillShowsHeldWhenIdleAndHeld() {
@@ -208,10 +239,18 @@ final class AgentDockTests: XCTestCase {
                        "Needs your answer")
     }
 
+    /// The composer stays live while busy; its placeholder says sending
+    /// interrupts.
     @MainActor
-    func testIdleHeaderActionSwapsToCloseConversationWhileHeld() {
-        XCTAssertEqual(AgentDock.idleHeaderAction(isHeld: true), .closeConversation)
-        XCTAssertEqual(AgentDock.idleHeaderAction(isHeld: false), .newConversation)
+    func testComposerPlaceholderSaysSendingInterruptsWhileBusy() {
+        XCTAssertEqual(AgentDock.composerPlaceholder(state: .working(.execute), isHeld: false),
+                       "Send to interrupt and discuss…")
+        XCTAssertEqual(AgentDock.composerPlaceholder(state: .needsInput, isHeld: true),
+                       "Send to interrupt and discuss…")
+        XCTAssertEqual(AgentDock.composerPlaceholder(state: .idle, isHeld: true),
+                       "Discuss the interrupted run…")
+        XCTAssertEqual(AgentDock.composerPlaceholder(state: .idle, isHeld: false),
+                       "Ask about this plan…")
     }
 
     // MARK: Routing to the existing modals
@@ -248,10 +287,13 @@ final class AgentDockTests: XCTestCase {
 
     @MainActor
     func testAffordanceTitles() {
-        XCTAssertEqual(AgentDock.ComposerAffordance.continueRun(.execute).title, "Continue")
-        XCTAssertEqual(AgentDock.ComposerAffordance.elaborate.title, "Elaborate")
-        XCTAssertEqual(AgentDock.ComposerAffordance.execute.title, "Execute")
-        XCTAssertEqual(AgentDock.ComposerAffordance.review.title, "Review")
-        XCTAssertEqual(AgentDock.ComposerAffordance.complete.title, "Complete…")
+        XCTAssertEqual(AgentDock.ConversationButton.continueRun(.execute).title, "Continue")
+        XCTAssertEqual(AgentDock.ConversationButton.elaborate.title, "Elaborate")
+        XCTAssertEqual(AgentDock.ConversationButton.execute.title, "Execute")
+        XCTAssertEqual(AgentDock.ConversationButton.review.title, "Review")
+        XCTAssertEqual(AgentDock.ConversationButton.complete.title, "Complete…")
+        XCTAssertEqual(AgentDock.ConversationButton.stop.title, "Stop")
+        XCTAssertEqual(AgentDock.ConversationButton.closeConversation.title, "Close conversation")
+        XCTAssertEqual(AgentDock.ConversationButton.newConversation.title, "New conversation")
     }
 }

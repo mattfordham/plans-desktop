@@ -7,19 +7,24 @@ import AppKit
 /// ONE surface driven by the plan's single `PlanAgent`.
 ///
 /// Three bands, top to bottom:
-/// - **Header** — a status pill (Idle / `activityVerb`… / Needs your answer) plus
-///   Stop (while the agent is working) and New conversation (while idle). When
-///   the agent HOLDS an interrupted run's conversation (#128) the idle pill reads
-///   "Interrupted · conversation held" and Close conversation replaces New
-///   conversation; the composer then offers Continue plus the skill chips
-///   (`composerAffordances`), routed to the action bar's existing modals.
+/// - **Header** — no buttons: the collapse chevron and a status pill (Idle /
+///   `activityVerb`… / Needs your answer / "Interrupted · conversation held"
+///   while the agent HOLDS an interrupted run's conversation, #128). The whole
+///   row toggles collapse.
 /// - **Transcript** — the agent's unified `[AgentSegment]` list in arrival order:
 ///   a run segment as a collapsible `RunLogContents` (edge-to-edge), a discuss
 ///   turn via the shared `AgentTurnView`, and a finished guided review's
-///   follow-up actions (Discuss with Reviewer / Complete…) on its own segment.
-/// - **Footer** — chosen by the pure `dockFooterMode(state:canDiscuss:)`: the
-///   composer when idle, a disabled "Agent is <verb> — Stop to interrupt" band
-///   while working, and the `ParkedQuestionForm` when the agent needs an answer.
+///   follow-up actions (Complete…) on its own segment. A message queued behind
+///   an interrupt shows as a pending bubble until its turn begins.
+/// - **Footer** — chosen by the pure `dockFooterMode(state:canDiscuss:)`. The
+///   composer is ALWAYS present when the plan can be discussed — idle, working
+///   and parked. Sending while the agent works interrupts it first and then
+///   discusses in the same context (`TaskRunner.send`). When parked, the
+///   `ParkedQuestionForm` sits above the composer (typing abandons the
+///   question). Every conversation button sits in ONE row directly above the
+///   field (`conversationButtons`): Stop while working/parked; Continue + the
+///   skill chips + Close conversation when idle and held; New conversation when
+///   idle with a conversation to clear.
 ///
 /// No measured sizes (#096): the dock fills whatever height its
 /// `ResizableAgentDock` container gives it, and the question card uses
@@ -58,29 +63,33 @@ struct AgentDock: View {
 
     // MARK: - Footer mode (pure)
 
-    /// The three footer presentations of the dock.
+    /// The footer presentations of the dock. The conversation-buttons row
+    /// (`conversationButtons`) heads every one that has a composer or buttons.
     enum DockFooterMode: Equatable {
-        /// The idle composer (ask / apply).
+        /// The buttons row plus the composer (ask / apply). Idle or working —
+        /// sending while working interrupts first.
         case composer
-        /// The disabled "Agent is <verb> — Stop to interrupt" band while working.
-        case disabled
-        /// The `ParkedQuestionForm` for a needs-input interactive run.
-        case question
+        /// The `ParkedQuestionForm` for a needs-input run, then the buttons row,
+        /// then the composer when `composer` (the plan can be discussed).
+        case question(composer: Bool)
+        /// Only the buttons row (Stop): a working agent on a plan that can't be
+        /// discussed, or a capture placeholder.
+        case buttonsOnly
         /// Nothing (an idle plan that can't be discussed — blocked / backlogged).
         case none
     }
 
     /// The footer the dock shows for the agent `state` and whether the plan can
     /// be discussed. Pure so the swap is unit-testable without the view:
-    /// - `working(_)` → `.disabled` (Stop interrupts), regardless of `canDiscuss`;
-    /// - `needsInput` → `.question` (answer the parked question);
-    /// - `idle` → `.composer` when the plan can be discussed, else `.none`.
+    /// - `needsInput` → `.question` (with the composer when discussable);
+    /// - `working(_)` → `.composer` when discussable, else `.buttonsOnly`;
+    /// - `idle` → `.composer` when discussable, else `.none`.
     static func dockFooterMode(state: PlanAgent.AgentState, canDiscuss: Bool) -> DockFooterMode {
         switch state {
-        case .working:
-            return .disabled
         case .needsInput:
-            return .question
+            return .question(composer: canDiscuss)
+        case .working:
+            return canDiscuss ? .composer : .buttonsOnly
         case .idle:
             return canDiscuss ? .composer : .none
         }
@@ -88,37 +97,47 @@ struct AgentDock: View {
 
     // MARK: - Held conversation (pure, #128)
 
-    /// One affordance in a held plan's composer: Continue (re-launch the
-    /// interrupted mode, resuming the held session) or a skill chip.
-    enum ComposerAffordance: Equatable {
+    /// One button in the conversation row directly above the composer: Stop
+    /// (interrupt without typing), Continue (re-launch the interrupted mode,
+    /// resuming the held session), a skill chip, or Close / New conversation.
+    enum ConversationButton: Equatable {
+        case stop
         case continueRun(RunMode)
         case elaborate
         case execute
         case review
         case complete
+        case closeConversation
+        case newConversation
 
         var title: String {
             switch self {
+            case .stop: return "Stop"
             case .continueRun: return "Continue"
             case .elaborate: return "Elaborate"
             case .execute: return "Execute"
             case .review: return "Review"
             case .complete: return "Complete…"
+            case .closeConversation: return "Close conversation"
+            case .newConversation: return "New conversation"
             }
         }
 
         var systemImage: String {
             switch self {
+            case .stop: return "stop.fill"
             case .continueRun: return "arrow.clockwise"
             case .elaborate: return "sparkles"
             case .execute: return "play.fill"
             case .review: return "checklist"
             case .complete: return "checkmark.seal"
+            case .closeConversation: return "xmark.circle"
+            case .newConversation: return "square.and.pencil"
             }
         }
     }
 
-    /// The existing plan-detail entry point an affordance opens: one of the
+    /// The existing plan-detail entry point a chip / Continue opens: one of the
     /// action bar's modals, or the Complete confirmation. Each launches through
     /// `TaskRunner`, which resumes the held session itself.
     enum ActionRoute: Equatable {
@@ -131,19 +150,24 @@ struct AgentDock: View {
         case complete
     }
 
-    /// The composer's held-conversation affordances, in display order. Empty
-    /// unless the agent is idle AND holds a conversation. Continue is always
-    /// first (it resumes the interrupted run whatever the plan's status); the
-    /// skill chips use the SAME `PlanDetailView` predicates as the action bar,
-    /// so a chip shows exactly when its action-bar button would. Pure (#096: no
-    /// measurement) so the layout is unit-testable.
-    static func composerAffordances(hold: PlanAgent.SessionHold?,
+    /// The conversation row above the composer, in display order. Pure (#096:
+    /// no measurement) so the layout is unit-testable:
+    /// - working or parked → `[.stop]`;
+    /// - idle and held → Continue (it resumes the interrupted run whatever the
+    ///   plan's status), the skill chips — gated by the SAME `PlanDetailView`
+    ///   predicates as the action bar, so a chip shows exactly when its
+    ///   action-bar button would — then Close conversation;
+    /// - idle, not held → New conversation when `hasConversation` (there is a
+    ///   discussion or lineage to clear), else nothing.
+    static func conversationButtons(hold: PlanAgent.SessionHold?,
                                     state: PlanAgent.AgentState,
                                     status: TaskStatus?, branch: String?,
                                     isBlocked: Bool,
-                                    isBacklogged: Bool) -> [ComposerAffordance] {
-        guard let hold, state == .idle else { return [] }
-        var result: [ComposerAffordance] = [.continueRun(hold.mode)]
+                                    isBacklogged: Bool,
+                                    hasConversation: Bool) -> [ConversationButton] {
+        guard state == .idle else { return [.stop] }
+        guard let hold else { return hasConversation ? [.newConversation] : [] }
+        var result: [ConversationButton] = [.continueRun(hold.mode)]
         if PlanDetailView.canElaborate(status: status, isBlocked: isBlocked, isBacklogged: isBacklogged)
             || PlanDetailView.canReElaborate(status: status, isBlocked: isBlocked, isBacklogged: isBacklogged)
             || PlanDetailView.canReElaborateReview(status: status, isBlocked: isBlocked, isBacklogged: isBacklogged) {
@@ -163,14 +187,17 @@ struct AgentDock: View {
                                       isBacklogged: isBacklogged, hasLiveRun: false) {
             result.append(.complete)
         }
+        result.append(.closeConversation)
         return result
     }
 
-    /// The modal/confirmation `affordance` opens for a plan in `status` — the
-    /// same one the action bar's button for that status opens. Continue maps
-    /// the interrupted mode onto its family's modal for the CURRENT status (an
-    /// interrupted execute leaves the plan in-progress → the plain Execute modal).
-    static func route(for affordance: ComposerAffordance, status: TaskStatus?) -> ActionRoute {
+    /// The modal/confirmation `button` opens for a plan in `status` — the same
+    /// one the action bar's button for that status opens. Continue maps the
+    /// interrupted mode onto its family's modal for the CURRENT status (an
+    /// interrupted execute leaves the plan in-progress → the plain Execute
+    /// modal). `nil` for Stop / Close / New conversation, which act on the agent
+    /// directly.
+    static func route(for button: ConversationButton, status: TaskStatus?) -> ActionRoute? {
         let inReview = status == .review || status == .inReview
         func elaborateRoute(fallback: ActionRoute) -> ActionRoute {
             switch status {
@@ -183,7 +210,8 @@ struct AgentDock: View {
         func executeRoute() -> ActionRoute {
             (status == .pending || inReview) ? .executePending : .execute
         }
-        switch affordance {
+        switch button {
+        case .stop, .closeConversation, .newConversation: return nil
         case .elaborate: return elaborateRoute(fallback: .elaborate)
         case .execute: return executeRoute()
         case .review: return .review
@@ -211,17 +239,6 @@ struct AgentDock: View {
         }
     }
 
-    /// The idle header's single action: Close conversation while held (it
-    /// replaces New conversation), else New conversation.
-    enum IdleHeaderAction: Equatable {
-        case newConversation
-        case closeConversation
-    }
-
-    static func idleHeaderAction(isHeld: Bool) -> IdleHeaderAction {
-        isHeld ? .closeConversation : .newConversation
-    }
-
     // MARK: - Collapse (pure)
 
     /// Whether the collapsed dock should auto-expand for the agent `state`:
@@ -242,8 +259,8 @@ struct AgentDock: View {
     /// Collapsing hides only the transcript (#120).
     static func showsTranscript(collapsed: Bool) -> Bool { !collapsed }
 
-    /// The footer — the "Ask about this plan…" composer, the Stop band, or a
-    /// parked question — stays visible whether or not the dock is collapsed.
+    /// The footer — the conversation buttons, the always-present composer and
+    /// any parked question — stays visible whether or not the dock is collapsed.
     static func showsFooter(collapsed: Bool) -> Bool { true }
 
     // MARK: - Per-project dock-open persistence (#125)
@@ -318,8 +335,9 @@ struct AgentDock: View {
                     .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
             }
             if Self.showsFooter(collapsed: collapsed) {
-                // #121: the footer is the protected band — it holds the composer /
-                // "Stop to interrupt" / parked question the user must always reach.
+                // #121: the footer is the protected band — it holds the composer,
+                // the conversation buttons and any parked question the user must
+                // always reach.
                 // Giving it a higher layout priority than the transcript (which
                 // keeps the default priority and its `minHeight: 0, maxHeight:
                 // .infinity`) means even a single tall run plus a tall footer makes
@@ -374,44 +392,12 @@ struct AgentDock: View {
                 .rotationEffect(.degrees(collapsed ? 0 : 90))
             statusPill
             Spacer(minLength: 8)
-            switch agentState {
-            case .working, .needsInput:
-                Button(role: .destructive) {
-                    stopAgent()
-                } label: {
-                    Label("Stop", systemImage: "stop.fill")
-                }
-                .controlSize(.small)
-            case .idle:
-                switch Self.idleHeaderAction(isHeld: isHeld) {
-                case .closeConversation:
-                    // #128: one obvious click ends the held conversation so the
-                    // next action starts clean.
-                    Button {
-                        runner.closeConversation(projectPath: rowProjectPath, taskID: rowTaskID)
-                    } label: {
-                        Label("Close conversation", systemImage: "xmark.circle")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(row == nil)
-                    .help("End the interrupted run's conversation — the next action starts clean")
-                case .newConversation:
-                    Button {
-                        runner.resetDiscussion(projectPath: rowProjectPath, taskID: rowTaskID)
-                    } label: {
-                        Label("New conversation", systemImage: "square.and.pencil")
-                    }
-                    .controlSize(.small)
-                    .disabled(row == nil)
-                    .help("Clear the conversation with this plan's agent")
-                }
-            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         // #120: the whole header row toggles collapse — not just the chevron.
-        // The Stop / New conversation buttons inside still take their own clicks.
+        // The header carries no buttons; conversation controls sit above the
+        // composer (#128 review).
         .contentShape(Rectangle())
         .onTapGesture {
             withAnimation(.snappy(duration: 0.2)) { collapsed.toggle() }
@@ -486,6 +472,16 @@ struct AgentDock: View {
                     ForEach(segments) { segment in
                         segmentView(segment)
                             .id(segment.id)
+                    }
+                    if let queued = agent?.queuedSend {
+                        // A message sent while the agent worked waits here for the
+                        // interrupted run to finish, then becomes a real turn.
+                        AgentTurnView(turn: DiscussionTurn(id: queued.id,
+                                                           question: queued.question,
+                                                           activity: "Interrupting…",
+                                                           isPending: true,
+                                                           isResumed: false))
+                            .padding(.horizontal, 16)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -610,10 +606,7 @@ struct AgentDock: View {
         case .composer:
             Divider()
             composer
-        case .disabled:
-            Divider()
-            disabledFooter
-        case .question:
+        case let .question(withComposer):
             if let run = runner.run(for: rowTaskID, in: rowProjectPath),
                let pending = run.pendingQuestion {
                 Divider()
@@ -624,11 +617,19 @@ struct AgentDock: View {
                     }
                 }
                 .layoutPriority(1)
+                if withComposer {
+                    composer
+                } else {
+                    buttonsOnlyFooter
+                }
             } else if captureRun != nil {
                 // A placeholder capture that errored: offer Dismiss.
                 Divider()
                 captureDismissFooter
             }
+        case .buttonsOnly:
+            Divider()
+            buttonsOnlyFooter
         case .none:
             if captureRun != nil {
                 Divider()
@@ -647,17 +648,31 @@ struct AgentDock: View {
         .padding(.vertical, 12)
     }
 
-    /// The disabled band shown while the agent works: "Agent is <verb> — Stop to
-    /// interrupt" copy from the agent's pure `busyReason`.
-    private var disabledFooter: some View {
-        HStack(spacing: 8) {
-            Text(agent?.busyReason ?? "Agent is working — Stop to interrupt")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 0)
+    /// The conversation buttons for this dock. A capture placeholder (no row)
+    /// only ever offers Stop; the skill chips need `onAction` to route.
+    private var currentConversationButtons: [ConversationButton] {
+        let hasConversation = agent.map { !$0.thread.turns.isEmpty || $0.lastSession != nil } ?? false
+        let buttons = Self.conversationButtons(
+            hold: agent?.hold, state: agentState, status: row?.task.status,
+            branch: row?.task.branch, isBlocked: row?.task.isBlocked ?? false,
+            isBacklogged: row?.task.isBacklogged ?? false,
+            hasConversation: hasConversation)
+        guard row != nil else { return buttons.filter { $0 == .stop } }
+        if onAction == nil {
+            return buttons.filter { Self.route(for: $0, status: row?.task.status) == nil }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        return buttons
+    }
+
+    /// The buttons row alone (Stop for a working, non-discussable plan or a
+    /// capture placeholder), with the same bottom inset as the composer.
+    @ViewBuilder
+    private var buttonsOnlyFooter: some View {
+        let buttons = currentConversationButtons
+        if !buttons.isEmpty {
+            conversationRow(buttons)
+                .padding(.bottom, 12)
+        }
     }
 
     /// Dismiss for an errored capture placeholder dock.
@@ -687,43 +702,30 @@ struct AgentDock: View {
 
     private var composer: some View {
         guard let row else { return AnyView(EmptyView()) }
-        let isBusy = !(agent?.canStartNow ?? true)
-        let canSend = PlanDetailView.canSendDiscussion(discussText, isBusy: isBusy)
+        let canSend = PlanDetailView.canSendDiscussion(discussText, isBusy: false)
         let canApply = PlanDetailView.canApplyViaDiscussion(status: row.task.status,
                                                            isBlocked: row.task.isBlocked,
                                                            isBacklogged: row.task.isBacklogged)
-        let affordances = onAction == nil ? [] : Self.composerAffordances(
-            hold: agent?.hold, state: agentState, status: row.task.status,
-            branch: row.task.branch, isBlocked: row.task.isBlocked,
-            isBacklogged: row.task.isBacklogged)
+        let buttons = currentConversationButtons
         return AnyView(
             VStack(alignment: .leading, spacing: 0) {
-                if !affordances.isEmpty {
-                    heldActions(affordances, row: row)
+                if !buttons.isEmpty {
+                    conversationRow(buttons)
                 }
-                composerField(row, isBusy: isBusy, canSend: canSend, canApply: canApply)
+                composerField(row, canSend: canSend, canApply: canApply)
             }
         )
     }
 
-    /// The held conversation's Continue + skill chips (#128), above the field.
-    /// Each opens the action bar's existing modal / confirmation via `onAction`;
-    /// the runner resumes the held session on launch.
-    private func heldActions(_ affordances: [ComposerAffordance], row: TaskRow) -> some View {
+    /// Every conversation control, in one row directly above the composer
+    /// (#128 review): Stop while the agent works or is parked; Continue + the
+    /// skill chips + Close conversation while held; New conversation when idle
+    /// with something to clear. Chips open the action bar's existing modal /
+    /// confirmation via `onAction`; the runner resumes the held session.
+    private func conversationRow(_ buttons: [ConversationButton]) -> some View {
         HStack(spacing: 8) {
-            ForEach(affordances, id: \.title) { affordance in
-                let button = Button {
-                    onAction?(Self.route(for: affordance, status: row.task.status))
-                } label: {
-                    Label(affordance.title, systemImage: affordance.systemImage)
-                }
-                .controlSize(.small)
-                .help(Self.affordanceHelp(affordance))
-                if case .continueRun = affordance {
-                    button.buttonStyle(.borderedProminent)
-                } else {
-                    button.buttonStyle(.bordered)
-                }
+            ForEach(buttons, id: \.title) { button in
+                conversationButton(button)
             }
             Spacer(minLength: 0)
         }
@@ -731,24 +733,72 @@ struct AgentDock: View {
         .padding(.top, 12)
     }
 
-    private static func affordanceHelp(_ affordance: ComposerAffordance) -> String {
-        switch affordance {
-        case let .continueRun(mode):
-            return "Carry on the interrupted \(mode.actionName) run in the same conversation"
-        default:
-            return "Run \(affordance.title.replacingOccurrences(of: "…", with: "")) in the held conversation"
+    @ViewBuilder
+    private func conversationButton(_ button: ConversationButton) -> some View {
+        let label = Label(button.title, systemImage: button.systemImage)
+        switch button {
+        case .stop:
+            Button(role: .destructive) { stopAgent() } label: { label }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Stop the agent")
+        case .closeConversation:
+            Button {
+                runner.closeConversation(projectPath: rowProjectPath, taskID: rowTaskID)
+            } label: { label }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("End the interrupted run's conversation — the next action starts clean")
+        case .newConversation:
+            Button {
+                runner.resetDiscussion(projectPath: rowProjectPath, taskID: rowTaskID)
+            } label: { label }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Clear the conversation with this plan's agent")
+        case .continueRun:
+            Button { routeAction(button) } label: { label }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .help(Self.buttonHelp(button))
+        case .elaborate, .execute, .review, .complete:
+            Button { routeAction(button) } label: { label }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help(Self.buttonHelp(button))
         }
     }
 
-    private func composerField(_ row: TaskRow, isBusy: Bool, canSend: Bool,
+    private func routeAction(_ button: ConversationButton) {
+        guard let route = Self.route(for: button, status: row?.task.status) else { return }
+        onAction?(route)
+    }
+
+    private static func buttonHelp(_ button: ConversationButton) -> String {
+        switch button {
+        case let .continueRun(mode):
+            return "Carry on the interrupted \(mode.actionName) run in the same conversation"
+        default:
+            return "Run \(button.title.replacingOccurrences(of: "…", with: "")) in the held conversation"
+        }
+    }
+
+    /// The composer placeholder: sending interrupts while the agent is busy.
+    static func composerPlaceholder(state: PlanAgent.AgentState, isHeld: Bool) -> String {
+        switch state {
+        case .working, .needsInput: return "Send to interrupt and discuss…"
+        case .idle: return isHeld ? "Discuss the interrupted run…" : "Ask about this plan…"
+        }
+    }
+
+    private func composerField(_ row: TaskRow, canSend: Bool,
                                canApply: Bool) -> some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField(isHeld ? "Discuss the interrupted run…" : "Ask about this plan…",
+            TextField(Self.composerPlaceholder(state: agentState, isHeld: isHeld),
                       text: $discussText, axis: .vertical)
                 .lineLimit(1...6)
                 .textFieldStyle(.plain)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .disabled(isBusy)
                 .onSubmit { submit(row) }
 
             if canApply {
@@ -789,27 +839,28 @@ struct AgentDock: View {
         .padding(.vertical, 12)
     }
 
-    private func submit(_ row: TaskRow) {
+    /// Sends the composer text. While the agent works (or is parked on a
+    /// question) `TaskRunner.send` interrupts first, then discusses; the text
+    /// is only cleared once the send was accepted.
+    private func submit(_ row: TaskRow, apply: Bool = false) {
         guard PlanDetailView.canDiscuss(status: row.task.status,
                                         isBlocked: row.task.isBlocked,
                                         isBacklogged: row.task.isBacklogged) else { return }
-        let isBusy = !(agent?.canStartNow ?? true)
-        guard PlanDetailView.canSendDiscussion(discussText, isBusy: isBusy),
+        if apply {
+            guard PlanDetailView.canApplyViaDiscussion(status: row.task.status,
+                                                       isBlocked: row.task.isBlocked,
+                                                       isBacklogged: row.task.isBacklogged) else { return }
+        }
+        guard PlanDetailView.canSendDiscussion(discussText, isBusy: false),
               let text = PlanDetailView.discussSubmission(discussText) else { return }
-        runner.ask(projectPath: row.projectPath, taskID: row.task.id, question: text)
-        discussText = ""
+        let accepted = runner.send(projectPath: row.projectPath, taskID: row.task.id,
+                                   question: text, apply: apply,
+                                   onApplied: apply ? { [store] in store.reload() } : nil)
+        if accepted { discussText = "" }
     }
 
     private func submitApply(_ row: TaskRow) {
-        guard PlanDetailView.canApplyViaDiscussion(status: row.task.status,
-                                                   isBlocked: row.task.isBlocked,
-                                                   isBacklogged: row.task.isBacklogged) else { return }
-        let isBusy = !(agent?.canStartNow ?? true)
-        guard PlanDetailView.canSendDiscussion(discussText, isBusy: isBusy),
-              let text = PlanDetailView.discussSubmission(discussText) else { return }
-        runner.ask(projectPath: row.projectPath, taskID: row.task.id, question: text,
-                   apply: true, onApplied: { [store] in store.reload() })
-        discussText = ""
+        submit(row, apply: true)
     }
 }
 

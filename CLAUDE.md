@@ -81,12 +81,21 @@ swift test               # run the XCTest suite
   window height is read only when a drag begins, never during layout (#096). The dock REPLACES the former top progress
   drawer, the review / finished-review panels, and the stand-alone Discuss
   composer with ONE surface driven by the plan's single `PlanAgent`: a header
-  (status pill + Stop / New conversation), a unified transcript (run logs via
-  `RunLogContents`, discuss turns via `AgentTurnView`, finished-review follow-ups),
-  and a footer chosen by the pure `AgentDock.dockFooterMode(state:canDiscuss:)`
-  (composer when idle, a disabled "Stop to interrupt" band while working, the
-  `ParkedQuestionForm` when the agent needs an answer). Header/housekeeping
-  actions are gated behind the agent's single busy gate. A synthetic `capture:`
+  with NO buttons (collapse chevron + status pill; the whole row toggles
+  collapse), a unified transcript (run logs via `RunLogContents`, discuss turns
+  via `AgentTurnView`, finished-review follow-ups), and a footer chosen by the
+  pure `AgentDock.dockFooterMode(state:canDiscuss:)`. The composer is ALWAYS
+  present when the plan can be discussed — idle, working, and parked (with the
+  `ParkedQuestionForm` above it). There is no "Stop to interrupt" band: sending
+  while the agent works goes through `TaskRunner.send`, which (per the pure
+  `PlanAgent.sendDisposition`) stops a live run and launches the discuss turn
+  from that run's finish path (the message waits as `PlanAgent.queuedSend`), or
+  cancels a live discuss turn and sends the new one in the same thread. Every
+  conversation control sits in ONE row directly above the field
+  (`AgentDock.conversationButtons`): Stop while working/parked; Continue + skill
+  chips + Close conversation while held; New conversation when idle with a
+  conversation to clear. Header/housekeeping actions elsewhere are gated behind
+  the agent's single busy gate. A synthetic `capture:`
   selection shows a "Capturing…" placeholder over the same dock, which also hosts
   Dismiss for an errored capture. Live spinners and the toolbar's active-runs
   indicator all "select the plan (or capture) and focus the dock" rather than
@@ -98,11 +107,13 @@ swift test               # run the XCTest suite
   re-elaborate / Review / Complete launches and discuss turns pass
   `--resume <held session>`. A kept review and capture modes always start fresh.
   The hold clears when an action launched from it finishes cleanly, or on
-  `closeConversation()`. New conversation (`reset()`) keeps it. The dock shows
-  "Interrupted · conversation held". Close conversation replaces New
-  conversation, and the composer offers Continue plus Elaborate / Execute /
-  Review / Complete chips (`AgentDock.composerAffordances`, routed by
-  `PlanDetailView.openDockAction` to the existing modals). The hold is in memory
+  `closeConversation()`. New conversation (`resetDiscussion`) keeps it. Sending a
+  message while a run is live interrupts it, so the stop sets the hold and the
+  queued discuss turn resumes it (no session id ⇒ no hold ⇒ the ordinary
+  `discussResume`). The status pill shows "Interrupted · conversation held";
+  the row above the composer offers Continue plus Elaborate / Execute / Review /
+  Complete chips and Close conversation (`AgentDock.conversationButtons`, chips
+  routed by `PlanDetailView.openDockAction` to the existing modals). The hold is in memory
   only. Never persist session ids into `.plans/` (public). Phase 2, a persistent
   streaming-input runner with `query.interrupt()`, is #129.
 - **Glyph/label vocabulary** for statuses and types is centralized in

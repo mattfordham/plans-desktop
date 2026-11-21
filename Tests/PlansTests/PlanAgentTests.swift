@@ -45,6 +45,62 @@ final class PlanAgentTests: XCTestCase {
         XCTAssertNotNil(reason)
     }
 
+    /// #128 review: the working reason points at the persistent composer, not
+    /// at a header Stop button alone.
+    func testBusyReasonWhileWorkingMentionsSendingAMessage() {
+        XCTAssertEqual(PlanAgent.busyReason(state: .working(.execute)),
+                       "Agent is \(RunMode.execute.activityVerb) — send a message or Stop to interrupt")
+    }
+
+    // MARK: - Send-to-interrupt (#128 review)
+
+    func testSendLaunchesNowWhenIdle() {
+        XCTAssertEqual(PlanAgent.sendDisposition(state: .idle, hasLiveRun: false,
+                                                 hasLiveDiscussTurn: false, hasQueuedSend: false),
+                       .launchNow)
+    }
+
+    func testSendInterruptsALiveRunWhileWorkingOrParked() {
+        XCTAssertEqual(PlanAgent.sendDisposition(state: .working(.execute), hasLiveRun: true,
+                                                 hasLiveDiscussTurn: false, hasQueuedSend: false),
+                       .interruptRunThenLaunch)
+        XCTAssertEqual(PlanAgent.sendDisposition(state: .needsInput, hasLiveRun: true,
+                                                 hasLiveDiscussTurn: false, hasQueuedSend: false),
+                       .interruptRunThenLaunch)
+    }
+
+    func testSendCancelsALiveDiscussTurn() {
+        XCTAssertEqual(PlanAgent.sendDisposition(state: .working(.discuss), hasLiveRun: false,
+                                                 hasLiveDiscussTurn: true, hasQueuedSend: false),
+                       .cancelTurnThenLaunch)
+    }
+
+    /// Busy with nothing to interrupt (an inconsistent gate) or a send already
+    /// queued behind an interrupt: refuse rather than drop or double-launch.
+    func testSendRefusedWhenNothingToInterruptOrAlreadyQueued() {
+        XCTAssertEqual(PlanAgent.sendDisposition(state: .working(.execute), hasLiveRun: false,
+                                                 hasLiveDiscussTurn: false, hasQueuedSend: false),
+                       .refused)
+        XCTAssertEqual(PlanAgent.sendDisposition(state: .working(.discuss), hasLiveRun: false,
+                                                 hasLiveDiscussTurn: false, hasQueuedSend: false),
+                       .refused)
+        XCTAssertEqual(PlanAgent.sendDisposition(state: .working(.execute), hasLiveRun: true,
+                                                 hasLiveDiscussTurn: false, hasQueuedSend: true),
+                       .refused)
+    }
+
+    func testQueuedSendIsTakenOnce() {
+        let agent = PlanAgent()
+        agent.queueSend(PlanAgent.QueuedSend(question: "why?", apply: true,
+                                             projectPath: "/p", taskID: "7"))
+        XCTAssertEqual(agent.queuedSend?.question, "why?")
+        let taken = agent.takeQueuedSend()
+        XCTAssertEqual(taken?.question, "why?")
+        XCTAssertEqual(taken?.apply, true)
+        XCTAssertNil(agent.queuedSend)
+        XCTAssertNil(agent.takeQueuedSend())
+    }
+
     // MARK: - Gate matrix on a live agent
 
     func testNewAgentIsIdleAndEmpty() {

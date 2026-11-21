@@ -3102,4 +3102,99 @@ final class TaskRunnerTests: XCTestCase {
         XCTAssertNil(agent.hold)
         XCTAssertFalse(runner.closeConversation(projectPath: "/p", taskID: "missing"))
     }
+
+    // MARK: - Send-to-interrupt (#128 review)
+
+    /// Idle: `send` behaves like `ask` — one discuss turn launches now.
+    @MainActor
+    func testSendWhenIdleLaunchesDiscussNow() {
+        let (runner, _, discussRec) = makeRunLauncherRunner()
+        XCTAssertTrue(runner.send(projectPath: "/p", taskID: "7", question: "why?"))
+        XCTAssertEqual(discussRec.runs.count, 1)
+        XCTAssertEqual(runner.agent(for: "7", in: "/p")?.state, .working(.discuss))
+    }
+
+    /// Sending while an execute run is live stops it, and the discuss turn
+    /// launches from the run's finish path resuming the session the stop held.
+    @MainActor
+    func testSendWhileRunningInterruptsThenDiscussesInHeldSession() throws {
+        let (runner, runRec, discussRec) = makeRunLauncherRunner()
+        runner.run(projectPath: "/p", taskID: "7", mode: .execute)
+        let run = runRec.runs[0]
+        run.markRunningForTesting(projectPath: "/p", onFinish: runRec.finishers[0])
+        run.ingestForTesting(#"{"kind":"session","sessionId":"s-live"}"# + "\n")
+
+        XCTAssertTrue(runner.send(projectPath: "/p", taskID: "7", question: "hold on, why?"))
+
+        XCTAssertFalse(run.isRunning, "the live run was stopped")
+        XCTAssertTrue(run.wasStopped)
+        let agent = try XCTUnwrap(runner.agent(for: "7", in: "/p"))
+        XCTAssertEqual(agent.hold?.id, "s-live", "the stop held the run's session")
+        XCTAssertEqual(discussRec.runs.count, 1, "the discuss turn launched after the stop")
+        XCTAssertEqual(discussRec.runs[0].resume, "s-live")
+        XCTAssertEqual(agent.thread.turns.last?.question, "hold on, why?")
+        XCTAssertNil(agent.queuedSend, "the queued send was drained")
+        XCTAssertEqual(agent.state, .working(.discuss))
+    }
+
+    /// The `--apply` posture rides along per-turn through the interrupt.
+    @MainActor
+    func testSendApplyWhileRunningKeepsApply() {
+        let (runner, runRec, discussRec) = makeRunLauncherRunner()
+        runner.run(projectPath: "/p", taskID: "7", mode: .execute)
+        runRec.runs[0].markRunningForTesting(projectPath: "/p", onFinish: runRec.finishers[0])
+        runner.send(projectPath: "/p", taskID: "7", question: "fix it", apply: true)
+        XCTAssertEqual(discussRec.runs.first?.apply, true)
+    }
+
+    /// A stopped run that never reported a session leaves no hold; the turn
+    /// still launches (fresh, via the ordinary discuss resume).
+    @MainActor
+    func testSendWhileRunningWithoutSessionStillDiscusses() {
+        let (runner, runRec, discussRec) = makeRunLauncherRunner()
+        runner.run(projectPath: "/p", taskID: "7", mode: .execute)
+        runRec.runs[0].markRunningForTesting(projectPath: "/p", onFinish: runRec.finishers[0])
+        runner.send(projectPath: "/p", taskID: "7", question: "why?")
+        XCTAssertNil(runner.agent(for: "7", in: "/p")?.hold)
+        XCTAssertEqual(discussRec.runs.count, 1)
+        XCTAssertNil(discussRec.runs[0].resume)
+    }
+
+    /// Sending while a discuss turn is live cancels it and sends the new turn in
+    /// the same thread.
+    @MainActor
+    func testSendWhileDiscussingCancelsTurnAndSendsNewOne() throws {
+        let (runner, _, discussRec) = makeRunLauncherRunner()
+        runner.send(projectPath: "/p", taskID: "7", question: "first")
+        discussRec.runs[0].markRunningForTesting(projectPath: "/p", onFinish: discussRec.finishers[0])
+
+        XCTAssertTrue(runner.send(projectPath: "/p", taskID: "7", question: "second"))
+
+        let agent = try XCTUnwrap(runner.agent(for: "7", in: "/p"))
+        XCTAssertFalse(discussRec.runs[0].isRunning)
+        XCTAssertEqual(discussRec.runs.count, 2)
+        XCTAssertEqual(agent.thread.turns.map(\.question), ["first", "second"])
+        XCTAssertTrue(agent.thread.turns[0].isCancelled)
+        XCTAssertTrue(agent.thread.turns[1].isPending)
+        XCTAssertTrue(agent.thread.activeRun === discussRec.runs[1])
+    }
+
+    /// Busy with nothing live to interrupt: refused, nothing launched or queued.
+    @MainActor
+    func testSendRefusedWhenBusyWithNothingToInterrupt() throws {
+        let (runner, runRec, discussRec) = makeRunLauncherRunner()
+        runner.run(projectPath: "/p", taskID: "7", mode: .execute)
+        XCTAssertFalse(runRec.runs[0].isRunning)
+        XCTAssertFalse(runner.send(projectPath: "/p", taskID: "7", question: "why?"))
+        XCTAssertTrue(discussRec.runs.isEmpty)
+        XCTAssertNil(try XCTUnwrap(runner.agent(for: "7", in: "/p")).queuedSend)
+    }
+
+    /// A blank message is refused.
+    @MainActor
+    func testSendRefusesBlankQuestion() {
+        let (runner, _, discussRec) = makeRunLauncherRunner()
+        XCTAssertFalse(runner.send(projectPath: "/p", taskID: "7", question: "   "))
+        XCTAssertTrue(discussRec.runs.isEmpty)
+    }
 }

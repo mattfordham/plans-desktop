@@ -134,13 +134,14 @@ final class PlanAgent {
 
     /// The tooltip copy for a disabled launch in `state`, or `nil` when idle
     /// (nothing to explain). Built from `RunMode.activityVerb` while working so
-    /// the reason names the activity ("Agent is Executing — Stop to interrupt").
+    /// the reason names the activity ("Agent is Executing — send a message or
+    /// Stop to interrupt": the dock's composer stays live and sending interrupts).
     static func busyReason(state: AgentState) -> String? {
         switch state {
         case .idle:
             return nil
         case let .working(mode):
-            return "Agent is \(mode.activityVerb) — Stop to interrupt"
+            return "Agent is \(mode.activityVerb) — send a message or Stop to interrupt"
         case .needsInput:
             return "Agent is waiting for your answer"
         }
@@ -156,6 +157,70 @@ final class PlanAgent {
     /// so callers (quit guard, snapshots, `hasRunningRun`) count the agent as
     /// busy for every mode including discuss.
     var isBusy: Bool { state != .idle }
+
+    // MARK: - Send-to-interrupt (#128 review)
+
+    /// What sending a composer message does in the agent's current state.
+    enum SendDisposition: Equatable {
+        /// Idle: launch the discuss turn now.
+        case launchNow
+        /// A non-discuss run is live (working or parked on a question): stop it,
+        /// then launch the turn from the run's finish path, once the stop has
+        /// set the hold.
+        case interruptRunThenLaunch
+        /// A discuss turn is live: cancel it, then send the new turn in the same
+        /// thread.
+        case cancelTurnThenLaunch
+        /// Busy with nothing live to interrupt, or a send is already queued
+        /// behind an interrupt: refuse (the composer keeps the text).
+        case refused
+    }
+
+    /// The pure send decision. `hasLiveRun` is a running non-discuss run
+    /// segment; `hasLiveDiscussTurn` a discuss turn's run in flight;
+    /// `hasQueuedSend` a message already waiting on an interrupt.
+    static func sendDisposition(state: AgentState, hasLiveRun: Bool,
+                                hasLiveDiscussTurn: Bool,
+                                hasQueuedSend: Bool) -> SendDisposition {
+        switch state {
+        case .idle:
+            return .launchNow
+        case _ where hasQueuedSend:
+            return .refused
+        case .working(.discuss):
+            return hasLiveDiscussTurn ? .cancelTurnThenLaunch : .refused
+        case .working, .needsInput:
+            return hasLiveRun ? .interruptRunThenLaunch : .refused
+        }
+    }
+
+    /// A composer message waiting for the run it interrupts to finish. The
+    /// runner launches it from that run's finish path (after `nextHold` has
+    /// held the stopped run's session), so it can't be lost and needs no
+    /// polling. `apply` keeps the per-turn `--apply` posture.
+    struct QueuedSend {
+        let id = UUID()
+        let question: String
+        let apply: Bool
+        let projectPath: String
+        let taskID: String
+        var onApplied: (() -> Void)? = nil
+    }
+
+    /// The message queued behind an interrupt, if any. Observable so the dock
+    /// can show it as a pending bubble until its turn begins.
+    private(set) var queuedSend: QueuedSend?
+
+    /// Queues `send` to launch when the interrupted run finishes.
+    func queueSend(_ send: QueuedSend) {
+        queuedSend = send
+    }
+
+    /// Removes and returns the queued send (the run's finish path drains it).
+    func takeQueuedSend() -> QueuedSend? {
+        defer { queuedSend = nil }
+        return queuedSend
+    }
 
     // MARK: - Run segments
 

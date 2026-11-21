@@ -1362,23 +1362,32 @@ final class PlanDetailViewTests: XCTestCase {
         XCTAssertEqual(AgentDock.dockFooterMode(state: .idle, canDiscuss: false), .none)
     }
 
-    /// A working agent (any mode) shows the disabled "stop to interrupt" footer.
+    /// A working agent keeps the composer (#128 review): sending interrupts the
+    /// run and discusses. There is no disabled "Stop to interrupt" band.
     @MainActor
-    func testDockFooterModeWorkingShowsDisabled() {
+    func testDockFooterModeWorkingKeepsComposer() {
         XCTAssertEqual(AgentDock.dockFooterMode(state: .working(.execute), canDiscuss: true),
-                       .disabled)
+                       .composer)
         XCTAssertEqual(AgentDock.dockFooterMode(state: .working(.discuss), canDiscuss: true),
-                       .disabled)
-        // Working wins even when the plan can't be discussed.
-        XCTAssertEqual(AgentDock.dockFooterMode(state: .working(.review), canDiscuss: false),
-                       .disabled)
+                       .composer)
     }
 
-    /// A needs-input agent shows the parked question form.
+    /// A working agent on a plan that can't be discussed (or a capture
+    /// placeholder) shows only the conversation buttons, so Stop stays reachable.
+    @MainActor
+    func testDockFooterModeWorkingWithoutDiscussShowsButtonsOnly() {
+        XCTAssertEqual(AgentDock.dockFooterMode(state: .working(.review), canDiscuss: false),
+                       .buttonsOnly)
+    }
+
+    /// A needs-input agent shows the parked question form, plus the composer
+    /// when the plan can be discussed (typing abandons the question).
     @MainActor
     func testDockFooterModeNeedsInputShowsQuestion() {
-        XCTAssertEqual(AgentDock.dockFooterMode(state: .needsInput, canDiscuss: true), .question)
-        XCTAssertEqual(AgentDock.dockFooterMode(state: .needsInput, canDiscuss: false), .question)
+        XCTAssertEqual(AgentDock.dockFooterMode(state: .needsInput, canDiscuss: true),
+                       .question(composer: true))
+        XCTAssertEqual(AgentDock.dockFooterMode(state: .needsInput, canDiscuss: false),
+                       .question(composer: false))
     }
 
     // MARK: - AgentDock.shouldAutoExpand (#120 — collapsible dock auto-expand)
