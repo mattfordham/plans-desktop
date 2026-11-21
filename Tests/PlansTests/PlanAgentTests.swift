@@ -573,4 +573,372 @@ final class PlanAgentTests: XCTestCase {
         XCTAssertEqual(agent.freshTurnContext(cwd: "/proj")?.source, .review)
         XCTAssertEqual(agent.freshTurnContext(cwd: "/proj")?.summary, "LGTM")
     }
+
+    // MARK: - #129: live session (persistent streaming-input runner)
+
+    /// With no live session every existing disposition is unchanged (the new
+    /// inputs default to false).
+    func testSendDispositionWithoutSessionIsUnchanged() {
+        for (state, run, turn, queued) in [(PlanAgent.AgentState.idle, false, false, false),
+                                           (.working(.execute), true, false, false),
+                                           (.needsInput, true, false, false),
+                                           (.working(.discuss), false, true, false),
+                                           (.working(.execute), true, false, true)] {
+            XCTAssertEqual(
+                PlanAgent.sendDisposition(state: state, hasLiveRun: run, hasLiveDiscussTurn: turn,
+                                          hasQueuedSend: queued, hasLiveSession: false,
+                                          sessionTurnActive: false),
+                PlanAgent.sendDisposition(state: state, hasLiveRun: run, hasLiveDiscussTurn: turn,
+                                          hasQueuedSend: queued))
+        }
+    }
+
+    /// An idle live session takes the message directly over stdin.
+    func testSendDeliversToAnIdleLiveSession() {
+        XCTAssertEqual(PlanAgent.sendDisposition(state: .idle, hasLiveRun: false,
+                                                 hasLiveDiscussTurn: false, hasQueuedSend: false,
+                                                 hasLiveSession: true, sessionTurnActive: false),
+                       .deliverToSession)
+    }
+
+    /// A session turn in flight (working or parked on a question) is
+    /// interrupted; the message waits for that turn's end. A live session takes
+    /// precedence over the fire-and-forget interrupt/cancel paths.
+    func testSendInterruptsAnActiveSessionTurn() {
+        for state in [PlanAgent.AgentState.working(.execute), .working(.discuss), .needsInput] {
+            XCTAssertEqual(PlanAgent.sendDisposition(state: state, hasLiveRun: true,
+                                                     hasLiveDiscussTurn: true, hasQueuedSend: false,
+                                                     hasLiveSession: true, sessionTurnActive: true),
+                           .interruptSessionThenDeliver, "\(state)")
+        }
+    }
+
+    /// A message already queued behind a session interrupt refuses a second.
+    func testSendRefusedWhenASessionSendIsAlreadyQueued() {
+        XCTAssertEqual(PlanAgent.sendDisposition(state: .working(.execute), hasLiveRun: true,
+                                                 hasLiveDiscussTurn: false, hasQueuedSend: true,
+                                                 hasLiveSession: true, sessionTurnActive: true),
+                       .refused)
+        XCTAssertEqual(PlanAgent.sendDisposition(state: .idle, hasLiveRun: false,
+                                                 hasLiveDiscussTurn: false, hasQueuedSend: true,
+                                                 hasLiveSession: true, sessionTurnActive: false),
+                       .refused)
+    }
+
+    func testAdoptAndDropLiveSession() {
+        let agent = PlanAgent()
+        XCTAssertNil(agent.liveSession)
+        let run = TaskRun(taskID: "7", mode: .execute, session: true)
+        agent.adoptLiveSession(run)
+        XCTAssertTrue(agent.liveSession === run)
+        XCTAssertTrue(agent.dropLiveSession() === run)
+        XCTAssertNil(agent.liveSession)
+        XCTAssertNil(agent.dropLiveSession())
+    }
+
+    private let questionJSON = #"{"kind":"question","toolUseId":"tu-1","questions":[{"question":"Which?","header":"h","options":[{"label":"A"}]}]}"# + "\n"
+
+    /// `pendingQuestionRun` resolves whichever of the current run, the live
+    /// session, or the discuss run is parked on a question.
+    func testPendingQuestionRunResolvesTheParkedRun() {
+        let agent = PlanAgent()
+        XCTAssertNil(agent.pendingQuestionRun)
+
+        let current = TaskRun(taskID: "7", mode: .execute)
+        agent.adoptRunForTesting(current)
+        XCTAssertNil(agent.pendingQuestionRun, "no run is parked")
+
+        let session = TaskRun(taskID: "7", mode: .execute, session: true)
+        agent.adoptLiveSession(session)
+        session.ingestForTesting(questionJSON)
+        XCTAssertTrue(agent.pendingQuestionRun === session)
+
+        let discuss = TaskRun(taskID: "7", mode: .discuss)
+        agent.thread.activeRun = discuss
+        discuss.ingestForTesting(questionJSON)
+        XCTAssertTrue(agent.pendingQuestionRun === session, "current, then session, then discuss")
+
+        _ = agent.dropLiveSession()
+        XCTAssertTrue(agent.pendingQuestionRun === discuss)
+
+        current.ingestForTesting(questionJSON)
+        XCTAssertTrue(agent.pendingQuestionRun === current)
+    }
+
+    /// A discuss turn that parks on `AskUserQuestion` moves the agent to
+    /// `needsInput`; answering returns it to `working(.discuss)`.
+    func testDiscussQuestionEntersNeedsInputAndAnswerResumesWorking() {
+        let agent = PlanAgent()
+        let run = TaskRun(taskID: "7", mode: .discuss, session: true)
+        run.makeStandardInputForTesting()
+        _ = agent.beginDiscussTurn(question: "which approach?", apply: false)
+        agent.thread.activeRun = run
+        run.ingestForTesting(questionJSON)
+        agent.applyDiscussEvent(.question(toolUseId: "tu-1",
+                                          questions: run.pendingQuestion?.questions ?? []))
+        XCTAssertEqual(agent.state, .needsInput)
+        XCTAssertFalse(agent.canStartNow)
+        guard case let .turn(turn) = agent.transcript.last else {
+            return XCTFail("expected the turn segment")
+        }
+        XCTAssertTrue(turn.isPending, "the question doesn't end the turn")
+        XCTAssertNil(turn.error)
+
+        run.answer(toolUseId: "tu-1", answers: ["Which?": "A"])
+        agent.syncStateFromRun(run)
+        XCTAssertEqual(agent.state, .working(.discuss))
+
+        agent.applyDiscussEvent(.reply(text: "went with A", sessionID: "s1"))
+        agent.applyDiscussEvent(.done(costUsd: 0, turns: 1, stopReason: "end_turn"))
+        agent.completeDiscussTurn(error: nil)
+        XCTAssertEqual(agent.state, .idle)
+    }
+
+    // MARK: holdAfterSessionTurn
+
+    private func turnEnd(_ mode: RunMode = .execute, posture: SessionPosture = .action,
+                         session: String? = "s-held", cwd: String? = "/proj",
+                         interrupted: Bool = false, failed: Bool = false,
+                         resumedFrom: String? = nil,
+                         summary: String? = "partial") -> PlanAgent.SessionTurnEnd {
+        PlanAgent.SessionTurnEnd(mode: mode, posture: posture, sessionID: session, cwd: cwd,
+                                 interrupted: interrupted, failed: failed,
+                                 resumedFrom: resumedFrom, summary: summary)
+    }
+
+    func testInterruptedSessionTurnHoldsItsSession() {
+        XCTAssertEqual(PlanAgent.holdAfterSessionTurn(
+            current: nil, turn: turnEnd(session: "s-1", interrupted: true), projectRoot: "/proj"),
+            PlanAgent.SessionHold(id: "s-1", cwd: "/proj", mode: .execute, summary: "partial"))
+    }
+
+    /// Interrupting a follow-up turn of the held session keeps the hold on the
+    /// same session (and its interrupted mode), refreshing the summary.
+    func testInterruptedFollowUpTurnKeepsTheHoldsMode() {
+        let next = PlanAgent.holdAfterSessionTurn(
+            current: held, turn: turnEnd(.execute, posture: .discuss, interrupted: true,
+                                         summary: "later"),
+            projectRoot: "/proj")
+        XCTAssertEqual(next, PlanAgent.SessionHold(id: "s-held", cwd: "/proj",
+                                                   mode: .execute, summary: "later"))
+    }
+
+    /// A held session resumed into a new process that reports a forked id
+    /// re-points the hold.
+    func testInterruptedResumedSessionRepointsHold() {
+        let next = PlanAgent.holdAfterSessionTurn(
+            current: held, turn: turnEnd(session: "s-fork", interrupted: true, resumedFrom: "s-held"),
+            projectRoot: "/proj")
+        XCTAssertEqual(next?.id, "s-fork")
+        XCTAssertEqual(next?.mode, .execute)
+    }
+
+    func testInterruptedSessionTurnOutsideProjectRootDoesNotHold() {
+        XCTAssertNil(PlanAgent.holdAfterSessionTurn(
+            current: nil, turn: turnEnd(cwd: "/worktree", interrupted: true), projectRoot: "/proj"))
+        XCTAssertNil(PlanAgent.holdAfterSessionTurn(
+            current: nil, turn: turnEnd(cwd: nil, interrupted: true), projectRoot: "/proj"))
+        XCTAssertEqual(PlanAgent.holdAfterSessionTurn(
+            current: held, turn: turnEnd(cwd: "/worktree", interrupted: true), projectRoot: "/proj"),
+            held)
+    }
+
+    func testInterruptedSessionTurnWithoutSessionIDKeepsCurrent() {
+        XCTAssertNil(PlanAgent.holdAfterSessionTurn(
+            current: nil, turn: turnEnd(session: nil, interrupted: true), projectRoot: "/proj"))
+        XCTAssertEqual(PlanAgent.holdAfterSessionTurn(
+            current: held, turn: turnEnd(session: "", interrupted: true), projectRoot: "/proj"),
+            held)
+    }
+
+    /// A discuss-launched session interrupted with nothing held sets no hold
+    /// (mirrors `nextHold`: discuss/capture modes never hold); the live
+    /// session itself stays available for follow-ups.
+    func testInterruptedDiscussSessionWithoutHoldDoesNotHold() {
+        XCTAssertNil(PlanAgent.holdAfterSessionTurn(
+            current: nil, turn: turnEnd(.discuss, posture: .discuss, interrupted: true),
+            projectRoot: "/proj"))
+    }
+
+    func testCleanActionTurnClearsTheHold() {
+        XCTAssertNil(PlanAgent.holdAfterSessionTurn(
+            current: held, turn: turnEnd(posture: .action), projectRoot: "/proj"))
+        XCTAssertNil(PlanAgent.holdAfterSessionTurn(
+            current: held, turn: turnEnd(session: "s-fork", resumedFrom: "s-held"), projectRoot: "/proj"))
+    }
+
+    func testCleanActionTurnOfAnotherSessionLeavesTheHold() {
+        XCTAssertEqual(PlanAgent.holdAfterSessionTurn(
+            current: held, turn: turnEnd(session: "s-other"), projectRoot: "/proj"), held)
+    }
+
+    func testDiscussAndApplyTurnsLeaveTheHold() {
+        for posture in [SessionPosture.discuss, .apply] {
+            XCTAssertEqual(PlanAgent.holdAfterSessionTurn(
+                current: held, turn: turnEnd(posture: posture), projectRoot: "/proj"), held)
+            XCTAssertNil(PlanAgent.holdAfterSessionTurn(
+                current: nil, turn: turnEnd(posture: posture), projectRoot: "/proj"))
+        }
+    }
+
+    func testFailedActionTurnKeepsTheHold() {
+        XCTAssertEqual(PlanAgent.holdAfterSessionTurn(
+            current: held, turn: turnEnd(failed: true), projectRoot: "/proj"), held)
+    }
+
+    /// Snapshot of a live session run's last turn.
+    func testSessionTurnEndSnapshotsARun() {
+        let run = TaskRun(taskID: "7", mode: .execute, resume: "s-held", session: true)
+        run.markRunningForTesting(projectPath: "/proj")
+        run.ingestForTesting(#"{"kind":"turn","state":"running"}"# + "\n"
+            + #"{"kind":"session","sessionId":"s-held"}"# + "\n"
+            + #"{"kind":"text","chunk":"halfway"}"# + "\n"
+            + #"{"kind":"done","costUsd":0.1,"turns":2,"interrupted":true}"# + "\n"
+            + #"{"kind":"turn","state":"idle"}"# + "\n")
+        XCTAssertEqual(PlanAgent.SessionTurnEnd(run), turnEnd(
+            .execute, posture: .action, session: "s-held", cwd: "/proj", interrupted: true,
+            failed: false, resumedFrom: "s-held", summary: "halfway"))
+    }
+
+    /// `endSessionTurn` applies the hold rule and lineage, and idles the gate
+    /// while the session process stays alive.
+    func testEndSessionTurnHoldsInterruptedTurnAndIdles() {
+        let agent = PlanAgent()
+        let run = TaskRun(taskID: "7", mode: .execute, session: true)
+        XCTAssertTrue(agent.beginRunSegment(run))
+        run.markRunningForTesting(projectPath: "/proj")
+        run.ingestForTesting(#"{"kind":"turn","state":"running"}"# + "\n"
+            + #"{"kind":"session","sessionId":"s-1"}"# + "\n"
+            + #"{"kind":"done","costUsd":0.1,"turns":2,"interrupted":true}"# + "\n"
+            + #"{"kind":"turn","state":"idle"}"# + "\n")
+        agent.endSessionTurn(run, projectRoot: "/proj")
+        XCTAssertEqual(agent.state, .idle)
+        XCTAssertEqual(agent.hold?.id, "s-1")
+        XCTAssertEqual(agent.hold?.mode, .execute)
+        XCTAssertEqual(agent.lastSession?.interrupted, true)
+        XCTAssertEqual(agent.lastSession?.id, "s-1")
+        XCTAssertTrue(run.isRunning, "the agent never stops the process")
+    }
+
+    // MARK: - #129 Step 6: live-session turn bookkeeping
+
+    private func sessionRun(_ mode: RunMode = .execute, apply: Bool = false) -> TaskRun {
+        let run = TaskRun(taskID: "7", mode: mode, apply: apply, session: true)
+        run.markRunningForTesting(projectPath: "/proj")
+        run.makeStandardInputForTesting()
+        return run
+    }
+
+    /// A discuss/apply-posture turn inside an action-launched session reads as
+    /// `working(.discuss)`, not the launch mode; an action turn reads the mode.
+    func testSyncStateFromRunUsesDiscussForDiscussPostureSessionTurns() {
+        let agent = PlanAgent()
+        let run = sessionRun()
+        agent.enterWorkingForTesting(.discuss)
+        run.send(text: "why?", posture: .discuss)
+        run.ingestForTesting(#"{"kind":"turn","state":"running"}"# + "\n")
+        // The first queued posture was the launch's `action`; drain it.
+        run.ingestForTesting(#"{"kind":"turn","state":"idle"}"# + "\n"
+            + #"{"kind":"turn","state":"running"}"# + "\n")
+        XCTAssertEqual(run.turnPosture, .discuss)
+        agent.syncStateFromRun(run)
+        XCTAssertEqual(agent.state, .working(.discuss))
+
+        let action = sessionRun()
+        action.ingestForTesting(#"{"kind":"turn","state":"running"}"# + "\n")
+        agent.syncStateFromRun(action)
+        XCTAssertEqual(agent.state, .working(.execute))
+    }
+
+    /// Releasing a session turn drops the run from `currentRun` (so it no
+    /// longer reads as a task run) but keeps its log segment in the transcript.
+    func testReleaseSessionTurnKeepsTheSegment() {
+        let agent = PlanAgent()
+        let run = sessionRun()
+        XCTAssertTrue(agent.beginRunSegment(run))
+        agent.releaseSessionTurn(run)
+        XCTAssertNil(agent.currentRun)
+        XCTAssertEqual(agent.transcript.count, 1)
+
+        let discuss = sessionRun(.discuss)
+        agent.thread.activeRun = discuss
+        agent.releaseSessionTurn(discuss)
+        XCTAssertNil(agent.thread.activeRun)
+    }
+
+    /// Re-beginning a live session's run (Continue) moves its single segment to
+    /// the end of the transcript rather than duplicating it, and other idle
+    /// session segments are pruned like finished runs.
+    func testBeginRunSegmentReappendsALiveSessionRunOnce() {
+        let agent = PlanAgent()
+        let run = sessionRun()
+        XCTAssertTrue(agent.beginRunSegment(run))
+        agent.releaseSessionTurn(run)
+        agent.enterWorkingForTesting(.discuss)
+        _ = agent.thread.beginTurn(question: "q")
+        agent.completeDiscussTurn(error: nil)
+        XCTAssertTrue(agent.beginRunSegment(run))
+        let runSegments = agent.transcript.filter {
+            if case .run = $0 { return true }
+            return false
+        }
+        XCTAssertEqual(runSegments.count, 1)
+        guard case let .run(last)? = agent.transcript.last else { return XCTFail("run last") }
+        XCTAssertTrue(last === run)
+        XCTAssertEqual(agent.state, .working(.execute))
+    }
+
+    /// A clean discuss turn inside a live session completes the thread turn,
+    /// records lineage, keeps the hold, releases the run and idles the gate.
+    func testEndSessionDiscussTurnCompletesTheTurn() {
+        let agent = PlanAgent()
+        agent.setHoldForTesting(held)
+        let run = sessionRun()
+        run.ingestForTesting(#"{"kind":"session","sessionId":"s-held"}"# + "\n")
+        _ = agent.beginDiscussTurn(question: "why?", apply: false)
+        agent.thread.activeRun = run
+        agent.applyDiscussEvent(.reply(text: "because", sessionID: "s-held"))
+        agent.applyDiscussEvent(.done(costUsd: 0, turns: 1, stopReason: "end_turn"))
+        agent.endSessionDiscussTurn(run, projectRoot: "/proj", interrupted: false)
+        XCTAssertEqual(agent.state, .idle)
+        XCTAssertNil(agent.thread.activeRun)
+        XCTAssertEqual(agent.thread.turns.last?.reply, "because")
+        XCTAssertFalse(agent.thread.turns.last?.isPending ?? true)
+        XCTAssertFalse(agent.thread.turns.last?.isCancelled ?? true)
+        XCTAssertEqual(agent.hold, held)
+        XCTAssertEqual(agent.lastSession?.id, "s-held")
+    }
+
+    /// An interrupted discuss turn reads as cancelled (even after its `done`
+    /// arrived) and keeps the conversation.
+    func testEndSessionDiscussTurnInterruptedMarksCancelled() {
+        let agent = PlanAgent()
+        let run = sessionRun(.discuss)
+        _ = agent.beginDiscussTurn(question: "why?", apply: false)
+        agent.thread.activeRun = run
+        agent.applyDiscussEvent(.done(costUsd: 0, turns: 1, stopReason: nil, interrupted: true))
+        agent.endSessionDiscussTurn(run, projectRoot: "/proj", interrupted: true)
+        XCTAssertEqual(agent.state, .idle)
+        XCTAssertTrue(agent.thread.turns.last?.isCancelled ?? false)
+        guard case let .turn(turn)? = agent.transcript.last else { return XCTFail("turn last") }
+        XCTAssertTrue(turn.isCancelled, "the transcript mirrors the cancelled turn")
+    }
+
+    /// A session process finishing on a clean action turn (e.g. a Continue of
+    /// the held session) clears the hold even though the process was not
+    /// launched with `--resume` of it.
+    func testCompleteRunSegmentOfSessionClearsHoldOnCleanActionTurn() {
+        let agent = PlanAgent()
+        agent.setHoldForTesting(held)
+        let run = sessionRun()
+        XCTAssertTrue(agent.beginRunSegment(run))
+        run.ingestForTesting(#"{"kind":"turn","state":"running"}"# + "\n"
+            + #"{"kind":"session","sessionId":"s-held"}"# + "\n"
+            + #"{"kind":"done","costUsd":0.1,"turns":2,"stopReason":"end_turn"}"# + "\n"
+            + #"{"kind":"turn","state":"idle"}"# + "\n")
+        run.finishForTesting(projectPath: "/proj")
+        agent.completeRunSegment(run, projectRoot: "/proj")
+        XCTAssertNil(agent.hold)
+        XCTAssertEqual(agent.state, .idle)
+    }
 }

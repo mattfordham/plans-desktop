@@ -63,9 +63,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// in-flight run before terminating so child `node` processes don't outlive
     /// the app. Cancel aborts the quit. `runningRunCount` is the single source of
     /// truth, shared with the live spinner UI.
+    ///
+    /// #129: live `--session` processes wind down gracefully — `stopAllRunning`
+    /// sends them `interrupt` + `close` and only terminates them after a short
+    /// grace period — so quitting replies `.terminateLater` and finishes from
+    /// its completion. An idle held session doesn't count as running (no
+    /// prompt), but it is still closed on the way out.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let count = taskRunner.runningRunCount
-        guard count > 0 else { return .terminateNow }
+        guard count > 0 else {
+            guard taskRunner.hasLiveSessions else { return .terminateNow }
+            return stopAllThenTerminate()
+        }
 
         let alert = NSAlert()
         alert.messageText = "Quit Plans?"
@@ -82,11 +91,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .alertFirstButtonReturn:
             // Stop every still-running run; finished-but-not-dismissed runs are
             // left alone (their `stop()` is a no-op anyway).
-            taskRunner.stopAllRunning()
-            return .terminateNow
+            return stopAllThenTerminate()
         default:
             return .terminateCancel
         }
+    }
+
+    /// Stops every run (sessions get their grace period) and completes the
+    /// deferred termination once that is done.
+    private func stopAllThenTerminate() -> NSApplication.TerminateReply {
+        taskRunner.stopAllRunning {
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 }
 

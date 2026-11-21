@@ -46,7 +46,7 @@ final class TaskRunnerTests: XCTestCase {
 
     func testDecodesDone() throws {
         let event = try decode(#"{"kind":"done","costUsd":0.42,"turns":7,"stopReason":"end_turn"}"#)
-        guard case let .done(costUsd, turns, stopReason) = event else {
+        guard case let .done(costUsd, turns, stopReason, _) = event else {
             return XCTFail("expected .done, got \(event)")
         }
         XCTAssertEqual(costUsd, 0.42, accuracy: 0.0001)
@@ -56,7 +56,7 @@ final class TaskRunnerTests: XCTestCase {
 
     func testDecodesDoneWithoutStopReason() throws {
         let event = try decode(#"{"kind":"done","costUsd":1.0,"turns":3}"#)
-        guard case let .done(costUsd, turns, stopReason) = event else {
+        guard case let .done(costUsd, turns, stopReason, _) = event else {
             return XCTFail("expected .done, got \(event)")
         }
         XCTAssertEqual(costUsd, 1.0, accuracy: 0.0001)
@@ -2981,7 +2981,8 @@ final class TaskRunnerTests: XCTestCase {
     }
 
     /// `stopAllRunning` terminates BOTH an agent's execute run and a live discuss
-    /// turn across every agent (#117).
+    /// turn across every agent (#117). Since #129 both are sessions, so they
+    /// are terminated once the grace period lapses.
     @MainActor
     func testStopAllRunningCoversRunsAndDiscussTurns() {
         let (runner, runRec, discussRec) = makeRunLauncherRunner()
@@ -2991,7 +2992,9 @@ final class TaskRunnerTests: XCTestCase {
         discussRec.runs[0].markRunningForTesting(projectPath: "/q")
 
         XCTAssertEqual(runner.runningRunCount, 2)
-        runner.stopAllRunning()
+        let done = expectation(description: "stopped")
+        runner.stopAllRunning(gracePeriod: .milliseconds(10)) { done.fulfill() }
+        wait(for: [done], timeout: 2)
         XCTAssertFalse(runRec.runs[0].isRunning)
         XCTAssertFalse(discussRec.runs[0].isRunning)
     }
@@ -3160,23 +3163,31 @@ final class TaskRunnerTests: XCTestCase {
         XCTAssertNil(discussRec.runs[0].resume)
     }
 
-    /// Sending while a discuss turn is live cancels it and sends the new turn in
-    /// the same thread.
+    /// Sending while a discuss turn is live interrupts it (#129: the turn runs
+    /// in a live session) and sends the new turn into the same session once the
+    /// interrupted turn ends, in the same thread.
     @MainActor
     func testSendWhileDiscussingCancelsTurnAndSendsNewOne() throws {
         let (runner, _, discussRec) = makeRunLauncherRunner()
         runner.send(projectPath: "/p", taskID: "7", question: "first")
-        discussRec.runs[0].markRunningForTesting(projectPath: "/p", onFinish: discussRec.finishers[0])
+        let run = discussRec.runs[0]
+        run.markRunningForTesting(projectPath: "/p", onFinish: discussRec.finishers[0])
+        run.makeStandardInputForTesting()
+        run.ingestForTesting(#"{"kind":"turn","state":"running"}"# + "\n")
 
         XCTAssertTrue(runner.send(projectPath: "/p", taskID: "7", question: "second"))
+        XCTAssertEqual(try readWritten(run), TaskRun.interruptLine())
+        run.ingestForTesting(#"{"kind":"done","costUsd":0,"turns":1,"interrupted":true}"# + "\n"
+            + #"{"kind":"turn","state":"idle"}"# + "\n")
 
         let agent = try XCTUnwrap(runner.agent(for: "7", in: "/p"))
-        XCTAssertFalse(discussRec.runs[0].isRunning)
-        XCTAssertEqual(discussRec.runs.count, 2)
+        XCTAssertTrue(run.isRunning, "the session process survives")
+        XCTAssertEqual(discussRec.runs.count, 1, "no new process")
+        XCTAssertEqual(try readWritten(run), TaskRun.userLine(text: "second", posture: .discuss))
         XCTAssertEqual(agent.thread.turns.map(\.question), ["first", "second"])
         XCTAssertTrue(agent.thread.turns[0].isCancelled)
         XCTAssertTrue(agent.thread.turns[1].isPending)
-        XCTAssertTrue(agent.thread.activeRun === discussRec.runs[1])
+        XCTAssertTrue(agent.thread.activeRun === run)
     }
 
     /// Busy with nothing live to interrupt: refused, nothing launched or queued.
@@ -3196,5 +3207,628 @@ final class TaskRunnerTests: XCTestCase {
         let (runner, _, discussRec) = makeRunLauncherRunner()
         XCTAssertFalse(runner.send(projectPath: "/p", taskID: "7", question: "   "))
         XCTAssertTrue(discussRec.runs.isEmpty)
+    }
+
+    // MARK: - #129 session TaskRun (persistent streaming-input runner)
+
+    /// `--session` is appended for a session run, before `--resume` (which
+    /// stays last); without it argv is unchanged.
+    func testArgumentsForSessionAppendSessionBeforeResume() {
+        let args = TaskRun.arguments(
+            scriptPath: "/s", projectPath: "/p", taskID: "1",
+            mode: .execute, description: nil, deep: false, keep: false,
+            resume: "held-1", session: true
+        )
+        XCTAssertEqual(args, [
+            "/s", "--project-root", "/p", "--task-id", "1", "--mode", "execute",
+            "--session", "--resume", "held-1",
+        ])
+        let discuss = TaskRun.arguments(
+            scriptPath: "/s", projectPath: "/p", taskID: "1",
+            mode: .discuss, description: "q", deep: false, keep: false,
+            resume: nil, apply: true, session: true
+        )
+        XCTAssertEqual(Array(discuss.suffix(3)), ["discuss", "--apply", "--session"])
+        let plain = TaskRun.arguments(
+            scriptPath: "/s", projectPath: "/p", taskID: "1",
+            mode: .execute, description: nil, deep: false, keep: false, resume: nil
+        )
+        XCTAssertFalse(plain.contains("--session"))
+    }
+
+    @MainActor
+    func testSessionFlagDefaultsFalse() {
+        XCTAssertFalse(TaskRun(taskID: "1", mode: .execute).session)
+        XCTAssertTrue(TaskRun(taskID: "1", mode: .execute, session: true).session)
+    }
+
+    /// A session run gets a stdin pipe whatever its mode.
+    @MainActor
+    func testStandardInputPipeCreatedForSessionRun() {
+        let run = TaskRun(taskID: "1", mode: .execute, session: true)
+        run.makeStandardInputForTesting()
+        XCTAssertNotNil(run.standardInputForTesting)
+    }
+
+    private func jsonObject(_ line: String) throws -> [String: Any] {
+        XCTAssertTrue(line.hasSuffix("\n"), "control lines are newline-terminated")
+        XCTAssertEqual(line.filter { $0 == "\n" }.count, 1, "exactly one line")
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+    }
+
+    func testUserLineSerialization() throws {
+        let obj = try jsonObject(TaskRun.userLine(text: "why\nthis?", posture: .apply))
+        XCTAssertEqual(obj["kind"] as? String, "user")
+        XCTAssertEqual(obj["text"] as? String, "why\nthis?")
+        XCTAssertEqual(obj["posture"] as? String, "apply")
+        XCTAssertEqual(try jsonObject(TaskRun.userLine(text: "x", posture: .discuss))["posture"] as? String,
+                       "discuss")
+        XCTAssertEqual(try jsonObject(TaskRun.userLine(text: "x", posture: .action))["posture"] as? String,
+                       "action")
+    }
+
+    func testUserLineKeysAreSorted() {
+        XCTAssertEqual(TaskRun.userLine(text: "hi", posture: .discuss),
+                       #"{"kind":"user","posture":"discuss","text":"hi"}"# + "\n")
+    }
+
+    func testInterruptAndCloseLines() {
+        XCTAssertEqual(TaskRun.interruptLine(), #"{"kind":"interrupt"}"# + "\n")
+        XCTAssertEqual(TaskRun.closeLine(), #"{"kind":"close"}"# + "\n")
+    }
+
+    /// The first turn's posture follows the launch: discuss -> discuss,
+    /// discuss --apply -> apply, any other mode -> action (mirrors run-task.ts).
+    func testInitialPostureFollowsLaunchMode() {
+        XCTAssertEqual(TaskRun.initialPosture(mode: .discuss, apply: false), .discuss)
+        XCTAssertEqual(TaskRun.initialPosture(mode: .discuss, apply: true), .apply)
+        XCTAssertEqual(TaskRun.initialPosture(mode: .execute, apply: false), .action)
+        XCTAssertEqual(TaskRun.initialPosture(mode: .review, apply: true), .action)
+    }
+
+    func testDecodesTurnEvents() throws {
+        XCTAssertEqual(try decode(#"{"kind":"turn","state":"running"}"#), .turn(state: .running))
+        XCTAssertEqual(try decode(#"{"kind":"turn","state":"idle"}"#), .turn(state: .idle))
+        XCTAssertThrowsError(try decode(#"{"kind":"turn","state":"sleeping"}"#))
+    }
+
+    func testDecodesDoneInterruptedFlag() throws {
+        let interrupted = try decode(#"{"kind":"done","costUsd":0.1,"turns":2,"stopReason":"error_during_execution","interrupted":true}"#)
+        XCTAssertEqual(interrupted, .done(costUsd: 0.1, turns: 2, stopReason: "error_during_execution",
+                                          interrupted: true))
+        let clean = try decode(#"{"kind":"done","costUsd":0.1,"turns":2}"#)
+        XCTAssertEqual(clean, .done(costUsd: 0.1, turns: 2, stopReason: nil, interrupted: false))
+    }
+
+    func testTurnAndInterruptedDoneRoundTrip() throws {
+        for event: RunEvent in [.turn(state: .running), .turn(state: .idle),
+                                .done(costUsd: 1, turns: 1, stopReason: nil, interrupted: true),
+                                .done(costUsd: 1, turns: 1, stopReason: "end_turn")] {
+            let data = try JSONEncoder().encode(event)
+            XCTAssertEqual(try JSONDecoder().decode(RunEvent.self, from: data), event)
+        }
+        // A non-interrupted done omits the key entirely (contract: present only when true).
+        let clean = String(decoding: try JSONEncoder().encode(
+            RunEvent.done(costUsd: 1, turns: 1, stopReason: nil)), as: UTF8.self)
+        XCTAssertFalse(clean.contains("interrupted"))
+    }
+
+    /// `turn running` / `turn idle` drive `turnActive` independently of the
+    /// process: an interrupted turn ends with the process still alive, fires
+    /// `onTurnEnd(interrupted: true)` and never `onFinish`.
+    @MainActor
+    func testSessionTurnLifecycleFiresOnTurnEndWithoutFinishing() {
+        let run = TaskRun(taskID: "1", mode: .execute, session: true, outcomeLog: tempOutcomeLog())
+        var finished = 0
+        var turnEnds: [Bool] = []
+        run.markRunningForTesting(projectPath: "/p", onFinish: { finished += 1 })
+        run.onTurnEnd = { turnEnds.append($0) }
+        XCTAssertFalse(run.turnActive)
+
+        run.ingestForTesting(#"{"kind":"turn","state":"running"}"# + "\n")
+        XCTAssertTrue(run.turnActive)
+        XCTAssertEqual(run.turnPosture, .action, "first turn takes the launch posture")
+        run.ingestForTesting(#"{"kind":"session","sessionId":"s-1"}"# + "\n")
+        run.ingestForTesting(#"{"kind":"done","costUsd":0.2,"turns":3,"stopReason":"error_during_execution","interrupted":true}"# + "\n")
+        XCTAssertTrue(run.lastTurnInterrupted)
+        XCTAssertTrue(run.turnActive, "the turn ends on `turn idle`, not on `done`")
+        run.ingestForTesting(#"{"kind":"turn","state":"idle"}"# + "\n")
+
+        XCTAssertFalse(run.turnActive)
+        XCTAssertTrue(run.isRunning, "the session process stays alive and idle")
+        XCTAssertEqual(turnEnds, [true])
+        XCTAssertEqual(finished, 0, "a turn end is not a finish")
+        XCTAssertEqual(run.sessionID, "s-1")
+    }
+
+    /// A new turn resets the per-turn interrupted flag and takes the posture
+    /// of the message that started it.
+    @MainActor
+    func testNextTurnResetsInterruptedAndTakesSentPosture() {
+        let run = TaskRun(taskID: "1", mode: .execute, session: true, outcomeLog: tempOutcomeLog())
+        var turnEnds: [Bool] = []
+        run.markRunningForTesting(projectPath: "/p")
+        run.makeStandardInputForTesting()
+        run.onTurnEnd = { turnEnds.append($0) }
+        run.ingestForTesting(#"{"kind":"turn","state":"running"}"# + "\n"
+            + #"{"kind":"done","costUsd":0.2,"turns":1,"interrupted":true}"# + "\n"
+            + #"{"kind":"turn","state":"idle"}"# + "\n")
+        run.send(text: "what now?", posture: .apply)
+        run.ingestForTesting(#"{"kind":"turn","state":"running"}"# + "\n")
+        XCTAssertFalse(run.lastTurnInterrupted)
+        XCTAssertEqual(run.turnPosture, .apply)
+        run.ingestForTesting(#"{"kind":"reply","text":"ok","sessionId":"s-1"}"# + "\n"
+            + #"{"kind":"done","costUsd":0.3,"turns":1}"# + "\n"
+            + #"{"kind":"turn","state":"idle"}"# + "\n")
+        XCTAssertEqual(turnEnds, [true, false])
+        XCTAssertEqual(run.turnPosture, .apply, "the last turn's posture stays readable after it ends")
+    }
+
+    /// `reply` is per turn in a session: a new turn drops the previous turn's
+    /// reply so an interrupted turn never reports a stale answer.
+    @MainActor
+    func testNewSessionTurnClearsPreviousReply() {
+        let run = TaskRun(taskID: "1", mode: .discuss, session: true, outcomeLog: tempOutcomeLog())
+        run.markRunningForTesting(projectPath: "/p")
+        run.ingestForTesting(#"{"kind":"turn","state":"running"}"# + "\n"
+            + #"{"kind":"reply","text":"first","sessionId":"s-1"}"# + "\n"
+            + #"{"kind":"done","costUsd":0,"turns":1}"# + "\n"
+            + #"{"kind":"turn","state":"idle"}"# + "\n")
+        XCTAssertEqual(run.reply, "first")
+        run.ingestForTesting(#"{"kind":"turn","state":"running"}"# + "\n")
+        XCTAssertNil(run.reply)
+        XCTAssertEqual(run.sessionID, "s-1", "the session id persists across turns")
+    }
+
+    /// A question parked in a session turn is cleared by the turn's end.
+    @MainActor
+    func testPendingQuestionClearsOnTurnIdle() {
+        let run = TaskRun(taskID: "1", mode: .discuss, session: true, outcomeLog: tempOutcomeLog())
+        run.markRunningForTesting(projectPath: "/p")
+        run.ingestForTesting(#"{"kind":"turn","state":"running"}"# + "\n")
+        run.ingestForTesting(#"{"kind":"question","toolUseId":"tu-1","questions":[{"question":"Q","header":"H","options":[{"label":"A"}]}]}"# + "\n")
+        XCTAssertEqual(run.pendingQuestion?.toolUseId, "tu-1")
+        run.ingestForTesting(#"{"kind":"done","costUsd":0,"turns":1,"interrupted":true}"# + "\n"
+            + #"{"kind":"turn","state":"idle"}"# + "\n")
+        XCTAssertNil(run.pendingQuestion)
+    }
+
+    /// The process exiting still finishes the run through the normal path; it
+    /// clears `turnActive` but does not fire `onTurnEnd` again.
+    @MainActor
+    func testProcessExitFinishesSessionRunNormally() {
+        let run = TaskRun(taskID: "1", mode: .execute, session: true, outcomeLog: tempOutcomeLog())
+        var finished = 0
+        var turnEnds = 0
+        run.markRunningForTesting(projectPath: "/p", onFinish: { finished += 1 })
+        run.onTurnEnd = { _ in turnEnds += 1 }
+        run.ingestForTesting(#"{"kind":"turn","state":"running"}"# + "\n")
+        run.processExitedForTesting(status: 1)
+        run.streamClosedForTesting()
+        XCTAssertFalse(run.isRunning)
+        XCTAssertFalse(run.turnActive)
+        XCTAssertEqual(finished, 1)
+        XCTAssertEqual(turnEnds, 0)
+    }
+
+    @MainActor
+    private func readWritten(_ run: TaskRun) throws -> String {
+        run.flushStandardInputForTesting()
+        let pipe = try XCTUnwrap(run.standardInputForTesting)
+        return String(decoding: pipe.fileHandleForReading.availableData, as: UTF8.self)
+    }
+
+    @MainActor
+    func testSendWritesUserLineToStdin() throws {
+        let run = TaskRun(taskID: "1", mode: .execute, session: true)
+        run.makeStandardInputForTesting()
+        run.send(text: "  hello  ", posture: .discuss)
+        XCTAssertEqual(try readWritten(run), TaskRun.userLine(text: "hello", posture: .discuss))
+    }
+
+    @MainActor
+    func testInterruptWritesInterruptLineToStdin() throws {
+        let run = TaskRun(taskID: "1", mode: .execute, session: true)
+        run.makeStandardInputForTesting()
+        run.interrupt()
+        XCTAssertEqual(try readWritten(run), TaskRun.interruptLine())
+    }
+
+    @MainActor
+    func testCloseWritesCloseLineToStdin() throws {
+        let run = TaskRun(taskID: "1", mode: .execute, session: true)
+        run.makeStandardInputForTesting()
+        run.close()
+        XCTAssertEqual(try readWritten(run), TaskRun.closeLine())
+    }
+
+    /// A blank message writes nothing (the runner would ignore it, and its
+    /// posture would desync the per-turn posture queue).
+    @MainActor
+    func testSendIgnoresBlankText() throws {
+        let run = TaskRun(taskID: "1", mode: .execute, session: true)
+        run.makeStandardInputForTesting()
+        run.send(text: "   ", posture: .discuss)
+        run.close()
+        XCTAssertEqual(try readWritten(run), TaskRun.closeLine())
+    }
+
+    /// Writers are no-ops without a stdin pipe (not a session, or not spawned).
+    @MainActor
+    func testWritersAreNoOpsWithoutPipe() {
+        let run = TaskRun(taskID: "1", mode: .execute)
+        run.send(text: "x", posture: .discuss)
+        run.interrupt()
+        run.close()
+        XCTAssertNil(run.standardInputForTesting)
+    }
+
+    // MARK: - #129 Step 6: live-session wiring in TaskRunner
+
+    private let turnRunning = #"{"kind":"turn","state":"running"}"# + "\n"
+    private let turnIdle = #"{"kind":"turn","state":"idle"}"# + "\n"
+    private let interruptedDone = #"{"kind":"done","costUsd":0.2,"turns":2,"stopReason":"error_during_execution","interrupted":true}"# + "\n"
+    private let cleanDone = #"{"kind":"done","costUsd":0.3,"turns":1,"stopReason":"end_turn"}"# + "\n"
+
+    /// Launches an execute session for plan 7 in /p through the recorder, wires
+    /// its stdin pipe and starts its first turn with session `session`.
+    @MainActor
+    private func liveExecute(_ runner: TaskRunner, _ rec: RunLaunchRecorder,
+                             session: String = "s-live") -> TaskRun {
+        runner.run(projectPath: "/p", taskID: "7", mode: .execute)
+        let run = rec.runs.last!
+        run.markRunningForTesting(projectPath: "/p", onFinish: rec.finishers.last!)
+        run.makeStandardInputForTesting()
+        run.ingestForTesting(turnRunning + #"{"kind":"session","sessionId":"\#(session)"}"# + "\n")
+        return run
+    }
+
+    /// Stops `run` through the dock's Stop path and ends its turn interrupted,
+    /// leaving it an idle held live session. Returns the stdin written so far.
+    @MainActor
+    @discardableResult
+    private func interruptToIdle(_ runner: TaskRunner, _ run: TaskRun) throws -> String {
+        runner.stopAgent(projectPath: "/p", taskID: "7")
+        let written = try readWritten(run)
+        run.ingestForTesting(interruptedDone + turnIdle)
+        return written
+    }
+
+    @MainActor
+    func testResumableActionsLaunchAsSessions() {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        runner.run(projectPath: "/p", taskID: "1", mode: .execute)
+        runner.run(projectPath: "/p", taskID: "2", mode: .elaborate)
+        runner.run(projectPath: "/p", taskID: "3", mode: .reElaborate, description: "x")
+        runner.run(projectPath: "/p", taskID: "4", mode: .reElaborateReview)
+        runner.review(projectPath: "/p", taskID: "5", location: .main)
+        runner.complete(projectPath: "/p", taskID: "6")
+        XCTAssertEqual(runRec.runs.map(\.session), [true, true, true, true, true, true])
+
+        runner.review(projectPath: "/p", taskID: "8", location: .kept)
+        runner.capture(projectPath: "/p", description: "new")
+        runner.capture(projectPath: "/p", description: "yolo", execute: true)
+        runner.run(projectPath: "/p", taskID: "9", mode: .delete)
+        XCTAssertEqual(runRec.runs.suffix(4).map(\.session), [false, false, false, false])
+    }
+
+    @MainActor
+    func testPlanDiscussLaunchesAsSessionButProjectDiscussDoesNot() {
+        let (runner, _, discussRec) = makeRunLauncherRunner()
+        runner.ask(projectPath: "/p", taskID: "7", question: "why?")
+        runner.askProject(projectPath: "/p", question: "what next?")
+        XCTAssertEqual(discussRec.runs.map(\.session), [true, false])
+    }
+
+    /// Stop on a session run writes `interrupt` — no SIGTERM, no finish.
+    @MainActor
+    func testStopOnSessionRunWritesInterruptWithoutSIGTERM() throws {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        let run = liveExecute(runner, runRec)
+        runner.stopAgent(projectPath: "/p", taskID: "7")
+        XCTAssertEqual(try readWritten(run), TaskRun.interruptLine())
+        XCTAssertTrue(run.isRunning, "the session process is not terminated")
+        XCTAssertFalse(run.wasStopped)
+        XCTAssertEqual(runner.agent(for: "7", in: "/p")?.state, .working(.execute),
+                       "the agent works until the interrupted turn ends")
+    }
+
+    /// Stop on a non-session run stays SIGTERM.
+    @MainActor
+    func testStopOnNonSessionRunStillTerminates() {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        runner.review(projectPath: "/p", taskID: "7", location: .kept)
+        let run = runRec.runs[0]
+        run.markRunningForTesting(projectPath: "/p", onFinish: runRec.finishers[0])
+        runner.stopAgent(projectPath: "/p", taskID: "7")
+        XCTAssertFalse(run.isRunning)
+        XCTAssertTrue(run.wasStopped)
+    }
+
+    /// The interrupted turn's end adopts the live process as the held session:
+    /// hold set, gate idle, run released from `currentRun`, process alive.
+    @MainActor
+    func testInterruptedTurnEndAdoptsLiveSessionAndHolds() throws {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        var reloads = 0
+        runner.onAnyRunFinished = { _ in reloads += 1 }
+        let run = liveExecute(runner, runRec)
+        try interruptToIdle(runner, run)
+        let agent = try XCTUnwrap(runner.agent(for: "7", in: "/p"))
+        XCTAssertTrue(agent.liveSession === run)
+        XCTAssertEqual(agent.hold?.id, "s-live")
+        XCTAssertEqual(agent.hold?.mode, .execute)
+        XCTAssertEqual(agent.state, .idle)
+        XCTAssertNil(agent.currentRun, "an idle held session is not the plan's current run")
+        XCTAssertTrue(run.isRunning)
+        XCTAssertFalse(run.wasStopped)
+        XCTAssertEqual(reloads, 1, "an action turn's end reloads the store")
+        XCTAssertTrue(agent.transcript.contains {
+            if case let .run(r) = $0 { return r === run }
+            return false
+        }, "the run log stays in the transcript")
+    }
+
+    /// An idle held session is not "running": counts, snapshots and the
+    /// project sync pause ignore it; its next turn counts again.
+    @MainActor
+    func testIdleSessionDoesNotCountAsRunning() throws {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        let run = liveExecute(runner, runRec)
+        XCTAssertEqual(runner.runningRunCount, 1)
+        try interruptToIdle(runner, run)
+        XCTAssertEqual(runner.runningRunCount, 0)
+        XCTAssertTrue(runner.runningSnapshots.isEmpty)
+        XCTAssertFalse(runner.hasRunningRun(inProject: "/p"))
+        XCTAssertFalse(runner.isRunning(taskID: "7", in: "/p"))
+
+        XCTAssertTrue(runner.send(projectPath: "/p", taskID: "7", question: "why?"))
+        run.ingestForTesting(turnRunning)
+        XCTAssertEqual(runner.runningRunCount, 1)
+        XCTAssertTrue(runner.hasRunningRun(inProject: "/p"))
+        XCTAssertEqual(runner.runningSnapshots.first?.mode, .discuss,
+                       "a discuss turn in an execute session reads as discussing")
+    }
+
+    /// Sending while the session idles writes a `user` line into it (no new
+    /// process), and the turn renders through the discussion thread.
+    @MainActor
+    func testSendWhileSessionIdleWritesUserLine() throws {
+        let (runner, runRec, discussRec) = makeRunLauncherRunner()
+        let run = liveExecute(runner, runRec)
+        try interruptToIdle(runner, run)
+        let agent = try XCTUnwrap(runner.agent(for: "7", in: "/p"))
+        let logged = run.lines.count
+
+        XCTAssertTrue(runner.send(projectPath: "/p", taskID: "7", question: "why that file?"))
+        XCTAssertEqual(try readWritten(run), TaskRun.userLine(text: "why that file?", posture: .discuss))
+        XCTAssertTrue(discussRec.runs.isEmpty, "no discuss process was spawned")
+        XCTAssertEqual(runRec.runs.count, 1)
+        XCTAssertEqual(agent.state, .working(.discuss))
+        XCTAssertTrue(agent.thread.activeRun === run)
+        XCTAssertEqual(agent.thread.turns.last?.question, "why that file?")
+
+        run.ingestForTesting(turnRunning
+            + #"{"kind":"activity","tool":"Read","detail":"a.swift"}"# + "\n"
+            + #"{"kind":"reply","text":"because","sessionId":"s-live"}"# + "\n"
+            + cleanDone + turnIdle)
+        XCTAssertEqual(agent.thread.turns.last?.reply, "because")
+        XCTAssertFalse(agent.thread.turns.last?.isPending ?? true)
+        XCTAssertEqual(agent.state, .idle)
+        XCTAssertNil(agent.thread.activeRun)
+        XCTAssertTrue(agent.liveSession === run, "the session stays live after a discuss turn")
+        XCTAssertEqual(agent.hold?.id, "s-live", "a discuss turn keeps the hold")
+        XCTAssertEqual(run.lines.count, logged, "a discuss turn doesn't append to the action's run log")
+    }
+
+    /// The apply toggle sends an `apply`-posture line, and a clean apply turn
+    /// runs the caller's `onApplied`.
+    @MainActor
+    func testSendApplyIntoSessionUsesApplyPosture() throws {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        let run = liveExecute(runner, runRec)
+        try interruptToIdle(runner, run)
+        var applied = 0
+        runner.send(projectPath: "/p", taskID: "7", question: "fix it", apply: true,
+                    onApplied: { applied += 1 })
+        XCTAssertEqual(try readWritten(run), TaskRun.userLine(text: "fix it", posture: .apply))
+        run.ingestForTesting(turnRunning + cleanDone + turnIdle)
+        XCTAssertEqual(applied, 1)
+    }
+
+    /// Sending mid-turn interrupts and queues; the interrupted turn's end
+    /// delivers the message into the same session.
+    @MainActor
+    func testSendMidTurnInterruptsThenDeliversOnTurnEnd() throws {
+        let (runner, runRec, discussRec) = makeRunLauncherRunner()
+        let run = liveExecute(runner, runRec)
+        let agent = try XCTUnwrap(runner.agent(for: "7", in: "/p"))
+
+        XCTAssertTrue(runner.send(projectPath: "/p", taskID: "7", question: "hold on"))
+        XCTAssertEqual(try readWritten(run), TaskRun.interruptLine())
+        XCTAssertEqual(agent.queuedSend?.question, "hold on")
+        XCTAssertTrue(run.isRunning)
+
+        run.ingestForTesting(interruptedDone + turnIdle)
+        XCTAssertEqual(try readWritten(run), TaskRun.userLine(text: "hold on", posture: .discuss))
+        XCTAssertNil(agent.queuedSend)
+        XCTAssertEqual(agent.state, .working(.discuss))
+        XCTAssertEqual(agent.hold?.id, "s-live", "the interrupt held the session")
+        XCTAssertTrue(discussRec.runs.isEmpty)
+    }
+
+    /// A discuss turn in the live session can park on a question: the agent
+    /// needs input and the dock resolves the session as the question's run.
+    @MainActor
+    func testSessionDiscussTurnParksOnQuestion() throws {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        let run = liveExecute(runner, runRec)
+        try interruptToIdle(runner, run)
+        let agent = try XCTUnwrap(runner.agent(for: "7", in: "/p"))
+        runner.send(projectPath: "/p", taskID: "7", question: "pick one")
+        run.ingestForTesting(turnRunning
+            + #"{"kind":"question","toolUseId":"tu-1","questions":[{"question":"Q","header":"H","options":[{"label":"A"}]}]}"# + "\n")
+        XCTAssertEqual(agent.state, .needsInput)
+        XCTAssertTrue(agent.pendingQuestionRun === run)
+        XCTAssertEqual(runner.runningSnapshots.first?.needsInput, true)
+
+        runner.answer(run, toolUseId: "tu-1", answers: ["Q": "A"])
+        XCTAssertEqual(agent.state, .working(.discuss))
+    }
+
+    /// Continue sends an `action` line with the Continue text into the live
+    /// session, re-entering the run segment; the clean action turn's process
+    /// exit then finishes it and clears the hold.
+    @MainActor
+    func testContinueSendsActionLineIntoLiveSession() throws {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        let run = liveExecute(runner, runRec)
+        try interruptToIdle(runner, run)
+        let agent = try XCTUnwrap(runner.agent(for: "7", in: "/p"))
+
+        XCTAssertTrue(runner.continueHeld(projectPath: "/p", taskID: "7"))
+        XCTAssertEqual(try readWritten(run),
+                       TaskRun.userLine(text: TaskRunner.continueText(mode: .execute), posture: .action))
+        XCTAssertEqual(agent.state, .working(.execute))
+        XCTAssertTrue(agent.currentRun === run)
+        XCTAssertEqual(runRec.runs.count, 1, "no new process")
+
+        run.ingestForTesting(turnRunning + cleanDone + turnIdle)
+        run.processExitedForTesting(status: 0)
+        run.streamClosedForTesting()
+        XCTAssertEqual(agent.state, .idle)
+        XCTAssertNil(agent.hold, "a finished action closes its held conversation")
+        XCTAssertNil(agent.liveSession)
+    }
+
+    /// With no live session (or a different mode held) Continue declines so
+    /// the dock falls back to the action modal.
+    @MainActor
+    func testContinueDeclinesWithoutLiveSession() throws {
+        let (runner, _, _) = makeRunLauncherRunner()
+        _ = runner.thread(projectPath: "/p", taskID: "7")
+        let agent = try XCTUnwrap(runner.agent(for: "7", in: "/p"))
+        agent.setHoldForTesting(PlanAgent.SessionHold(id: "s", cwd: "/p", mode: .execute, summary: nil))
+        XCTAssertFalse(runner.continueHeld(projectPath: "/p", taskID: "7"))
+    }
+
+    /// An action chip from a live session hands off: `close` the session, then
+    /// launch a fresh session process resuming the held id.
+    @MainActor
+    func testChipFromLiveSessionHandsOffWithCloseThenResume() throws {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        let run = liveExecute(runner, runRec)
+        try interruptToIdle(runner, run)
+        let agent = try XCTUnwrap(runner.agent(for: "7", in: "/p"))
+
+        runner.review(projectPath: "/p", taskID: "7", location: .main)
+        XCTAssertEqual(try readWritten(run), TaskRun.closeLine())
+        XCTAssertEqual(runRec.runs.count, 2)
+        let next = runRec.runs[1]
+        XCTAssertEqual(next.mode, .review)
+        XCTAssertTrue(next.session)
+        XCTAssertEqual(next.resume, "s-live")
+        XCTAssertTrue(agent.liveSession === next)
+        XCTAssertNil(run.onEvent, "the handed-off session is detached")
+
+        // The old process exiting later must not disturb the new run.
+        run.processExitedForTesting(status: 0)
+        run.streamClosedForTesting()
+        XCTAssertEqual(agent.state, .working(.review))
+        XCTAssertTrue(agent.currentRun === next)
+    }
+
+    /// Close conversation writes `close` to the live session and forgets it.
+    @MainActor
+    func testCloseConversationClosesLiveSession() throws {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        let run = liveExecute(runner, runRec)
+        try interruptToIdle(runner, run)
+        XCTAssertTrue(runner.closeConversation(projectPath: "/p", taskID: "7"))
+        XCTAssertEqual(try readWritten(run), TaskRun.closeLine())
+        let agent = try XCTUnwrap(runner.agent(for: "7", in: "/p"))
+        XCTAssertNil(agent.liveSession)
+        XCTAssertNil(agent.hold)
+    }
+
+    /// New conversation closes a live session that isn't the held one.
+    @MainActor
+    func testResetDiscussionClosesUnheldLiveSession() throws {
+        let (runner, _, discussRec) = makeRunLauncherRunner()
+        runner.ask(projectPath: "/p", taskID: "7", question: "why?")
+        let run = discussRec.runs[0]
+        run.markRunningForTesting(projectPath: "/p", onFinish: discussRec.finishers[0])
+        run.makeStandardInputForTesting()
+        run.ingestForTesting(turnRunning + #"{"kind":"session","sessionId":"s-d"}"# + "\n"
+            + #"{"kind":"reply","text":"ok","sessionId":"s-d"}"# + "\n" + cleanDone + turnIdle)
+        let agent = try XCTUnwrap(runner.agent(for: "7", in: "/p"))
+        XCTAssertTrue(agent.liveSession === run)
+        XCTAssertEqual(agent.state, .idle)
+
+        runner.resetDiscussion(projectPath: "/p", taskID: "7")
+        XCTAssertEqual(try readWritten(run), TaskRun.closeLine())
+        XCTAssertNil(agent.liveSession)
+    }
+
+    /// The session process exiting while idle just forgets it; the gate and
+    /// hold are untouched.
+    @MainActor
+    func testIdleSessionExitDropsLiveSession() throws {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        let run = liveExecute(runner, runRec)
+        try interruptToIdle(runner, run)
+        let agent = try XCTUnwrap(runner.agent(for: "7", in: "/p"))
+        run.processExitedForTesting(status: 0)
+        run.streamClosedForTesting()
+        XCTAssertNil(agent.liveSession)
+        XCTAssertEqual(agent.state, .idle)
+        XCTAssertEqual(agent.hold?.id, "s-live")
+    }
+
+    /// Quit / stopAllRunning: sessions get `interrupt` + `close` and are only
+    /// SIGTERMed after the grace period; non-session runs are SIGTERMed now.
+    @MainActor
+    func testStopAllRunningClosesSessionsThenTerminatesAfterGrace() throws {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        let session = liveExecute(runner, runRec)
+        runner.review(projectPath: "/p", taskID: "8", location: .kept)
+        let plain = runRec.runs[1]
+        plain.markRunningForTesting(projectPath: "/p", onFinish: runRec.finishers[1])
+
+        let done = expectation(description: "completion")
+        runner.stopAllRunning(gracePeriod: .milliseconds(10)) { done.fulfill() }
+        XCTAssertFalse(plain.isRunning, "a non-session run is terminated at once")
+        XCTAssertEqual(try readWritten(session), TaskRun.interruptLine() + TaskRun.closeLine())
+        XCTAssertTrue(session.isRunning, "the session gets its grace period")
+        wait(for: [done], timeout: 2)
+        XCTAssertFalse(session.isRunning, "still running after the grace period: SIGTERM")
+    }
+
+    /// A session's per-turn error and summary reset when the next turn starts.
+    @MainActor
+    func testSessionTurnStartResetsErrorAndSummary() {
+        let run = TaskRun(taskID: "1", mode: .execute, session: true, outcomeLog: tempOutcomeLog())
+        run.markRunningForTesting(projectPath: "/p")
+        run.ingestForTesting(turnRunning + #"{"kind":"error","message":"boom"}"# + "\n"
+            + interruptedDone + turnIdle)
+        XCTAssertEqual(run.error, "boom")
+        XCTAssertNotNil(run.summary)
+        run.ingestForTesting(turnRunning)
+        XCTAssertNil(run.error)
+        XCTAssertNil(run.summary)
+    }
+
+    /// The quit guard's extra check: an idle held session is not running, but
+    /// it is still a live process that quitting must close.
+    @MainActor
+    func testHasLiveSessionsCountsIdleHeldSessions() throws {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        XCTAssertFalse(runner.hasLiveSessions)
+        let run = liveExecute(runner, runRec)
+        try interruptToIdle(runner, run)
+        XCTAssertEqual(runner.runningRunCount, 0)
+        XCTAssertTrue(runner.hasLiveSessions)
+        XCTAssertTrue(runner.closeConversation(projectPath: "/p", taskID: "7"))
+        XCTAssertFalse(runner.hasLiveSessions)
     }
 }

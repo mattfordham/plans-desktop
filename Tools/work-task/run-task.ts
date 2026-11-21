@@ -60,8 +60,9 @@
  * `review` (the guided `plan-review` skill) or a `complete` (`plan-complete`) —
  * when the skill asks via `AskUserQuestion`. The run PARKS until the
  * Swift app writes a matching `{"kind":"answer","toolUseId":…,"answers":{…}}`
- * line back on stdin — the one place this process reads stdin, and only in
- * the interactive modes (review and complete).
+ * line back on stdin — the one place a fire-and-forget run reads stdin, and
+ * only in the interactive modes (review and complete). Session mode (below)
+ * always reads stdin.
  * `session` is emitted once, at the start of a run, with the Agent SDK session
  * id; `reply` is emitted on a successful result, immediately before `done`, and
  * carries the agent's clean final answer (the `text` chunks also include
@@ -77,9 +78,45 @@
  * ambiguous baseline diff (which strands when two captures overlap). The run
  * continues and finishes normally after reporting.
  * Raw SDK message shapes are never emitted; they are mapped to the above.
+ *
+ * Session mode (#129, valueless `--session`): the run is a persistent
+ * streaming-input process instead of one string prompt. Without the flag every
+ * mode behaves exactly as described above. With it:
+ *   - stdin carries the CONTROL protocol, one JSON object per line:
+ *       {"kind":"user","text":"…","posture":"discuss"|"apply"|"action"}
+ *       {"kind":"interrupt"}
+ *       {"kind":"answer","toolUseId":"…","answers":{…}}
+ *       {"kind":"close"}
+ *     stdin EOF means `close`. `user` starts the next turn: `discuss` text is
+ *     wrapped in the read-only follow-up prompt, `apply` in the may-apply one
+ *     (per-plan only; without a task id it degrades to `discuss`), and `action`
+ *     text is sent verbatim. A missing or unknown posture means `discuss`.
+ *     `interrupt` calls `query.interrupt()` on the running turn and leaves the
+ *     process alive and idle. `close` denies any parked question and ends the
+ *     input; a running turn still finishes before the process exits.
+ *   - two extra stdout lines bracket each turn:
+ *       {"kind":"turn","state":"running"}   when a turn starts
+ *       {"kind":"turn","state":"idle"}      after that turn's `done`
+ *     and `done` gains `"interrupted":true` when the turn was interrupted.
+ *   - `session` is emitted once per process (the SDK re-sends init every turn).
+ *   - `question` may come from ANY mode (canUseTool parking is always on); a
+ *     question parked when the turn is interrupted or the session closes is
+ *     denied, not answered empty.
+ *   - each turn has a posture. The first comes from the mode (discuss → discuss,
+ *     discuss --apply → apply, otherwise action); later ones from the `user`
+ *     line. A `discuss` turn is read-only, enforced by a PreToolUse hook.
+ *   - a finished, non-interrupted `action` turn ends the session (the process
+ *     exits, keeping fire-and-forget clean context); discuss/apply turns and
+ *     interrupted turns leave it open, idle, awaiting stdin.
+ *   - SIGTERM stays the hard stop.
  */
 
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  HookCallback,
+  SDKMessage,
+  SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -195,6 +232,14 @@ interface Args {
    * (`--review-location kept|worktree|main`).
    */
   reviewLocation?: ReviewLocation;
+  /**
+   * Optional (#129), valueless `--session`. When true the run is a persistent
+   * streaming-input session: `query()` reads an async queue fed by the stdin
+   * control protocol (`user` / `interrupt` / `answer` / `close`) instead of a
+   * single string prompt. Absent (never `false`) for a fire-and-forget launch, so
+   * that path is unchanged.
+   */
+  session?: boolean;
 }
 
 /** Emit one NDJSON line on stdout. Never pretty-printed. */
@@ -220,6 +265,8 @@ export function parseArgs(argv: string[]): Args | null {
   // apply the agreed change. Only meaningful alongside `--mode discuss`.
   let apply = false;
   let resume: string | undefined;
+  // #129: valueless flag; see `Args.session`.
+  let session = false;
   // #083: value flag selecting the review target. Required when mode is review.
   let reviewLocation: ReviewLocation | undefined;
 
@@ -248,6 +295,9 @@ export function parseArgs(argv: string[]): Args | null {
     } else if (arg === "--keep") {
       // Valueless flag — do NOT consume the following argv token.
       keep = true;
+    } else if (arg === "--session") {
+      // #129: valueless flag selecting the persistent streaming-input session.
+      session = true;
     } else if (arg === "--apply") {
       // Valueless flag — do NOT consume the following argv token.
       apply = true;
@@ -278,6 +328,11 @@ export function parseArgs(argv: string[]): Args | null {
     return null;
   }
 
+  // #129: only a `--session` launch carries the key, so fire-and-forget args are
+  // unchanged.
+  const finish = (parsed: Args): Args =>
+    session ? { ...parsed, session: true } : parsed;
+
   // #128: `--resume` is accepted for EVERY mode — a held (interrupted)
   // session may be continued by any action. The app only sends it while a plan
   // is held, so a fresh fire-and-forget launch is unchanged.
@@ -292,7 +347,7 @@ export function parseArgs(argv: string[]): Args | null {
     if (!description) {
       return null;
     }
-    return { projectRoot, mode, description, deep, keep, resume };
+    return finish({projectRoot, mode, description, deep, keep, resume});
   }
 
   if (mode === "reElaborate") {
@@ -301,7 +356,7 @@ export function parseArgs(argv: string[]): Args | null {
     if (!taskId || !description) {
       return null;
     }
-    return { projectRoot, taskId, mode, description, deep, keep, resume };
+    return finish({projectRoot, taskId, mode, description, deep, keep, resume});
   }
 
   if (mode === "discuss") {
@@ -314,7 +369,7 @@ export function parseArgs(argv: string[]): Args | null {
     if (!description) {
       return null;
     }
-    return { projectRoot, taskId, mode, description, deep, keep, resume, apply };
+    return finish({projectRoot, taskId, mode, description, deep, keep, resume, apply});
   }
 
   if (mode === "review") {
@@ -324,7 +379,7 @@ export function parseArgs(argv: string[]): Args | null {
     if (!taskId || !reviewLocation) {
       return null;
     }
-    return { projectRoot, taskId, mode, reviewLocation, resume };
+    return finish({projectRoot, taskId, mode, reviewLocation, resume});
   }
 
   if (mode === "complete") {
@@ -333,7 +388,7 @@ export function parseArgs(argv: string[]): Args | null {
     if (!taskId) {
       return null;
     }
-    return { projectRoot, taskId, mode, resume };
+    return finish({projectRoot, taskId, mode, resume});
   }
 
   // execute / elaborate / reElaborateReview / delete / backlog / restore operate
@@ -354,9 +409,9 @@ export function parseArgs(argv: string[]): Args | null {
     mode === "execute" ||
     mode === "reElaborateReview"
   ) {
-    return { projectRoot, taskId, mode, description, deep, keep, resume };
+    return finish({projectRoot, taskId, mode, description, deep, keep, resume});
   }
-  return { projectRoot, taskId, mode, deep, keep, resume };
+  return finish({projectRoot, taskId, mode, deep, keep, resume});
 }
 
 /**
@@ -1045,6 +1100,122 @@ function buildApplyDiscussFollowUpPrompt(taskId: string, question: string): stri
 }
 
 /**
+ * How a session discuss turn may ask the user (#129). A session process has a
+ * live user behind it, so the fire-and-forget "do not ask" rule is replaced by
+ * permission to ask through AskUserQuestion, which the app renders as a form.
+ */
+const SESSION_ASK_LINES = [
+  "The user is present in this conversation. If you genuinely need a decision",
+  "or clarification from them, ask with the AskUserQuestion tool and they will",
+  "answer it; otherwise just respond.",
+];
+
+/**
+ * Session (#129) variant of `buildDiscussPrompt`: the same read-only first turn,
+ * scoped to one plan or the whole backlog, but the user can answer questions
+ * through AskUserQuestion. Read-only is also enforced by the posture hook.
+ */
+function buildSessionDiscussPrompt(taskId: string, description: string): string {
+  const scoped = taskId.length > 0;
+  return [
+    scoped
+      ? `Use the \`plan-discuss\` skill to answer a question about the plans-cc task`
+      : `Use the \`plan-discuss\` skill to answer a question about this project's`,
+    scoped ? `with id ${taskId}:` : `plans-cc backlog (all of its plans, across every status):`,
+    "",
+    scoped ? `/plan-discuss ${taskId}` : `/plan-discuss`,
+    "",
+    scoped
+      ? `The user has asked the following question about this plan — answer it:`
+      : `The user has asked the following question about this project's backlog — answer it:`,
+    "",
+    `"""`,
+    description,
+    `"""`,
+    "",
+    "Requirements:",
+    scoped
+      ? "1. Answer the question about the plan READ-ONLY. Do NOT apply any changes to"
+      : "1. Answer the question about the backlog READ-ONLY. Do NOT apply any changes to",
+    "   any plan file. `plan-discuss` can apply changes to a plan on request, but",
+    "   it must NOT here — this is a question-answering pass only. Leave every task",
+    "   file exactly as it is.",
+    scoped
+      ? "2. Research the codebase and the plan as needed to answer accurately."
+      : "2. Research the codebase and the plans as needed to answer accurately.",
+    ...SESSION_ASK_LINES.map((line, i) => (i === 0 ? `3. ${line}` : `   ${line}`)),
+  ].join("\n");
+}
+
+/**
+ * Session (#129) variant of `buildDiscussFollowUpPrompt`: a read-only follow-up
+ * turn (from `--resume` or a `user` line with posture `discuss`).
+ */
+function buildSessionDiscussFollowUpPrompt(taskId: string, question: string): string {
+  return [
+    taskId.length > 0
+      ? `Follow-up question about plans-cc task ${taskId}:`
+      : `Follow-up question about this project's plans-cc backlog:`,
+    "",
+    `"""`,
+    question,
+    `"""`,
+    "",
+    "Reminder: answer READ-ONLY. Do NOT apply any changes to any plan file or",
+    "any other file.",
+    ...SESSION_ASK_LINES,
+  ].join("\n");
+}
+
+/**
+ * Session (#129) variant of `buildApplyDiscussPrompt`: a per-plan discuss turn
+ * that may apply the agreed change, and may ask via AskUserQuestion.
+ */
+function buildSessionApplyDiscussPrompt(taskId: string, description: string): string {
+  return [
+    `Use the \`plan-discuss\` skill to discuss the plans-cc task with id ${taskId}:`,
+    "",
+    `/plan-discuss ${taskId}`,
+    "",
+    `The user has sent the following message about this plan — respond to it:`,
+    "",
+    `"""`,
+    description,
+    `"""`,
+    "",
+    "Requirements:",
+    "1. If (and only if) the user's message asks you to change this plan, you MAY",
+    "   apply the agreed change to THIS plan's file via `plan-discuss`. If the",
+    "   message is only a question, answer it and leave the plan file untouched —",
+    "   do not make edits that were not requested. Only ever touch this single",
+    `   plan's file (task ${taskId}); never any other task's file.`,
+    "2. Research the codebase and the plan as needed, then apply the change or",
+    "   answer as appropriate.",
+    ...SESSION_ASK_LINES.map((line, i) => (i === 0 ? `3. ${line}` : `   ${line}`)),
+  ].join("\n");
+}
+
+/**
+ * Session (#129) variant of `buildApplyDiscussFollowUpPrompt`: an apply-enabled
+ * follow-up turn (from `--resume` or a `user` line with posture `apply`).
+ */
+function buildSessionApplyDiscussFollowUpPrompt(taskId: string, question: string): string {
+  return [
+    `Follow-up message about plans-cc task ${taskId}:`,
+    "",
+    `"""`,
+    question,
+    `"""`,
+    "",
+    "Reminder: if the message asks you to change this plan, you MAY apply the",
+    `agreed change to THIS plan's file (task ${taskId}) via \`plan-discuss\`;`,
+    "otherwise just answer and leave the plan untouched. Never touch any other",
+    "task's file.",
+    ...SESSION_ASK_LINES,
+  ].join("\n");
+}
+
+/**
  * Build the prompt for a `review` run (#083). This is a GUIDED, interactive
  * review: the `plan-review` skill walks the task's observations with the user,
  * asking via `AskUserQuestion` — which `canUseTool` parks and the Swift app
@@ -1270,6 +1441,19 @@ function buildBasePrompt(args: Args): string {
     // #114: an apply-enabled per-plan discuss swaps the read-only prompt for one
     // that PERMITS applying the agreed change, honoring the same resume/first-turn
     // split as the read-only branch. The default (non-apply) discuss is unchanged.
+    if (args.session) {
+      // #129: a session discuss has a live user, so it may ask questions.
+      const taskId = args.taskId ?? "";
+      const text = args.description ?? "";
+      if (args.apply) {
+        return args.resume
+          ? buildSessionApplyDiscussFollowUpPrompt(taskId, text)
+          : buildSessionApplyDiscussPrompt(taskId, text);
+      }
+      return args.resume
+        ? buildSessionDiscussFollowUpPrompt(taskId, text)
+        : buildSessionDiscussPrompt(taskId, text);
+    }
     if (args.apply) {
       if (args.resume) {
         return buildApplyDiscussFollowUpPrompt(args.taskId ?? "", args.description ?? "");
@@ -1520,11 +1704,244 @@ function readExtraAllowedTools(projectRoot: string): string[] {
   return [];
 }
 
+/**
+ * The merged tool allowlist for a run. Fire-and-forget behaviour is unchanged:
+ * read-only discuss gets `DISCUSS_ALLOWED_TOOLS`; everything else gets the base
+ * plus config extras, with `AskUserQuestion` stripped for the interactive modes
+ * (a bare entry shadows `canUseTool`). A session (#129) always gets base +
+ * extras minus `AskUserQuestion`, even for discuss, so a later apply/action
+ * turn can write; the posture hook keeps discuss turns read-only.
+ */
+export function resolveAllowedTools(args: Args, extra: string[]): string[] {
+  const parksQuestions = isInteractiveMode(args.mode) || !!args.session;
+  const baseExtraAllowed = Array.from(
+    new Set([...BASE_ALLOWED_TOOLS, ...extra]),
+  ).filter((t) => !(parksQuestions && t === "AskUserQuestion"));
+  if (args.session) {
+    return baseExtraAllowed;
+  }
+  const isReadOnlyDiscuss = args.mode === "discuss" && !args.apply;
+  return isReadOnlyDiscuss ? DISCUSS_ALLOWED_TOOLS : baseExtraAllowed;
+}
+
+/** The spend cap for a run; a session (#129) keeps its launching mode's cap. */
+export function maxBudgetFor(args: Args): number {
+  return args.mode === "discuss" ? DISCUSS_MAX_BUDGET_USD : MAX_BUDGET_USD;
+}
+
+/**
+ * What a session turn may do (#129). `discuss` is read-only Q&A; `apply` is a
+ * per-plan discuss that may edit the plan; `action` is a lifecycle verb
+ * (execute, elaborate, review, complete, …) with the full allowlist.
+ */
+export type Posture = "discuss" | "apply" | "action";
+
+const POSTURES: ReadonlySet<string> = new Set(["discuss", "apply", "action"]);
+
+/** One stdin control line of the session protocol (#129). */
+export type ControlLine =
+  | { kind: "user"; text: string; posture: Posture }
+  | { kind: "interrupt" }
+  | { kind: "answer"; toolUseId: string; answers: Record<string, string> }
+  | { kind: "close" };
+
+/**
+ * Parse one stdin line of the session control protocol. Returns null for
+ * anything malformed or unknown so a stray line can never crash a session.
+ * A `user` line without a recognised posture is treated as read-only
+ * `discuss` (the safe default); an `answer` keeps only string-valued answers.
+ */
+export function parseControlLine(line: string): ControlLine | null {
+  const trimmed = line.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const rec = parsed as Record<string, unknown>;
+  switch (rec.kind) {
+    case "user": {
+      if (typeof rec.text !== "string" || rec.text.trim().length === 0) {
+        return null;
+      }
+      const posture =
+        typeof rec.posture === "string" && POSTURES.has(rec.posture)
+          ? (rec.posture as Posture)
+          : "discuss";
+      return { kind: "user", text: rec.text, posture };
+    }
+    case "interrupt":
+      return { kind: "interrupt" };
+    case "close":
+      return { kind: "close" };
+    case "answer": {
+      if (typeof rec.toolUseId !== "string" || rec.toolUseId.length === 0) {
+        return null;
+      }
+      const answers: Record<string, string> = {};
+      if (rec.answers && typeof rec.answers === "object" && !Array.isArray(rec.answers)) {
+        for (const [key, value] of Object.entries(rec.answers as Record<string, unknown>)) {
+          if (typeof value === "string") {
+            answers[key] = value;
+          }
+        }
+      }
+      return { kind: "answer", toolUseId: rec.toolUseId, answers };
+    }
+    default:
+      return null;
+  }
+}
+
+/** A push/end async queue: the streaming-input prompt of a session (#129). */
+export interface InputQueue<T> extends AsyncIterable<T> {
+  /** Enqueue an item; returns false (and drops it) once the queue has ended. */
+  push(item: T): boolean;
+  /** End the stream: queued items still drain, then iteration finishes. */
+  end(): void;
+  readonly ended: boolean;
+}
+
+export function createInputQueue<T>(initial: T[] = []): InputQueue<T> {
+  const buffer: T[] = [...initial];
+  const waiters: Array<(result: IteratorResult<T>) => void> = [];
+  let ended = false;
+  return {
+    push(item: T): boolean {
+      if (ended) {
+        return false;
+      }
+      const waiter = waiters.shift();
+      if (waiter) {
+        waiter({ value: item, done: false });
+      } else {
+        buffer.push(item);
+      }
+      return true;
+    },
+    end(): void {
+      if (ended) {
+        return;
+      }
+      ended = true;
+      for (const waiter of waiters.splice(0)) {
+        waiter({ value: undefined, done: true });
+      }
+    },
+    get ended(): boolean {
+      return ended;
+    },
+    [Symbol.asyncIterator](): AsyncIterator<T> {
+      return {
+        next(): Promise<IteratorResult<T>> {
+          if (buffer.length > 0) {
+            return Promise.resolve({ value: buffer.shift() as T, done: false });
+          }
+          if (ended) {
+            return Promise.resolve({ value: undefined, done: true });
+          }
+          return new Promise((resolve) => waiters.push(resolve));
+        },
+      };
+    },
+  };
+}
+
+/** A keyboard-origin SDK user message carrying `text` (#129). */
+export function userMessage(text: string): SDKUserMessage {
+  return {
+    type: "user",
+    message: { role: "user", content: text },
+    parent_tool_use_id: null,
+    origin: { kind: "human" },
+  };
+}
+
+/** The first session turn's posture, from the launching mode (#129). */
+export function initialPosture(args: Args): Posture {
+  if (args.mode === "discuss") {
+    return args.apply ? "apply" : "discuss";
+  }
+  return "action";
+}
+
+/**
+ * Tools a read-only `discuss` turn may not use (#129). The write tools, plus the
+ * subagent tools, whose children could write on the turn's behalf.
+ */
+const DISCUSS_POSTURE_DENIED: ReadonlySet<string> = new Set([
+  ...DISCUSS_DISALLOWED_TOOLS,
+  "Agent",
+  "Task",
+]);
+
+/** Whether `tool` may run in a turn of `posture` (#129). */
+export function toolAllowedForPosture(tool: string, posture: Posture): boolean {
+  return posture !== "discuss" || !DISCUSS_POSTURE_DENIED.has(tool);
+}
+
+/**
+ * Whether a session turn's `result` reports an interrupted turn (#129). The SDK
+ * (0.3.215) ends an interrupted turn with `subtype: "error_during_execution"`
+ * and `terminal_reason` `aborted_tools` (mid-tool) or `aborted_streaming`
+ * (mid-text). A requested interrupt that raced an error result also counts; one
+ * that lost to a successful finish does not.
+ */
+export function isInterruptedResult(
+  result: { subtype?: string; terminal_reason?: string },
+  interruptRequested: boolean,
+): boolean {
+  if (
+    result.terminal_reason === "aborted_tools" ||
+    result.terminal_reason === "aborted_streaming"
+  ) {
+    return true;
+  }
+  return interruptRequested && result.subtype !== "success";
+}
+
+/**
+ * Whether the session ends after a turn (#129): only a finished, non-interrupted
+ * `action` turn closes it (a finished action keeps clean context). Discuss and
+ * apply turns, and interrupted turns, leave the session open and idle.
+ */
+export function endsSessionAfterTurn(posture: Posture, interrupted: boolean): boolean {
+  return posture === "action" && !interrupted;
+}
+
+/**
+ * The prompt and effective posture for a `user` control line (#129). `discuss`
+ * and `apply` text is wrapped in the session follow-up prompts; `action` text is
+ * sent verbatim. `apply` is per-plan, so without a task id it degrades to a
+ * read-only `discuss` turn.
+ */
+export function sessionTurn(
+  args: Args,
+  text: string,
+  posture: Posture,
+): { prompt: string; posture: Posture } {
+  const taskId = args.taskId ?? "";
+  if (posture === "action") {
+    return { prompt: text, posture };
+  }
+  if (posture === "apply" && taskId.length > 0) {
+    return { prompt: buildSessionApplyDiscussFollowUpPrompt(taskId, text), posture };
+  }
+  return { prompt: buildSessionDiscussFollowUpPrompt(taskId, text), posture: "discuss" };
+}
+
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   if (!args) {
     emitError(
-      "Missing or invalid arguments. Usage: run-task.js --project-root <abs path> [--mode execute|elaborate|reElaborate|capture|captureElaborate|executeYolo|delete|backlog|restore|discuss|review|complete] (--task-id <NNN> for execute/elaborate/delete/backlog/restore/review/complete; --review-location kept|worktree|main for review; --description <text> for capture/captureElaborate/executeYolo; BOTH --task-id <NNN> and --description <text> for reElaborate; --description <text> for discuss with --task-id OPTIONAL (omit it for a whole-project discussion); optional --resume <session id> for any mode)",
+      "Missing or invalid arguments. Usage: run-task.js --project-root <abs path> [--mode execute|elaborate|reElaborate|capture|captureElaborate|executeYolo|delete|backlog|restore|discuss|review|complete] (--task-id <NNN> for execute/elaborate/delete/backlog/restore/review/complete; --review-location kept|worktree|main for review; --description <text> for capture/captureElaborate/executeYolo; BOTH --task-id <NNN> and --description <text> for reElaborate; --description <text> for discuss with --task-id OPTIONAL (omit it for a whole-project discussion); optional --resume <session id> for any mode; optional --session for a persistent streaming-input session)",
     );
     process.exit(1);
     return;
@@ -1562,37 +1979,38 @@ async function main(): Promise<void> {
     // write tools and `Skill`) and applies NO disallowed block, so the agent can
     // edit this plan's file via `plan-discuss`. The DEFAULT (read-only) discuss
     // branch below is left byte-for-byte unchanged.
+    // #129: a session always gets base+extra (see `resolveAllowedTools`) and no
+    // disallowed block; its discuss turns are kept read-only by the posture hook.
     const isDiscuss = args.mode === "discuss";
     const isApplyDiscuss = isDiscuss && !!args.apply;
-    // #083: review and complete are the only modes with a parked,
-    // user-answered permission callback. A BARE allowlist entry SHADOWS/bypasses
-    // `canUseTool` (the SDK logs `[CLAUDE_SDK_CAN_USE_TOOL_SHADOWED]`), so
-    // `AskUserQuestion` MUST be stripped from the merged allowlist for the
-    // callback to fire. Never set `canUseTool` for any other mode — an
-    // autonomous verb must never park.
+    const isSession = !!args.session;
+    // #083: review and complete are the only fire-and-forget modes with a
+    // parked, user-answered permission callback. A BARE allowlist entry
+    // SHADOWS/bypasses `canUseTool` (the SDK logs
+    // `[CLAUDE_SDK_CAN_USE_TOOL_SHADOWED]`), so `AskUserQuestion` MUST be
+    // stripped from the merged allowlist for the callback to fire. Never set
+    // `canUseTool` for any other fire-and-forget mode — an autonomous verb must
+    // never park. #129: a session always parks (a live user can answer).
     const isInteractive = isInteractiveMode(args.mode);
-    const baseExtraAllowed = Array.from(
-      new Set([
-        ...BASE_ALLOWED_TOOLS,
-        ...readExtraAllowedTools(args.projectRoot),
-      ]),
-    ).filter((t) => !(isInteractive && t === "AskUserQuestion"));
-    const allowedTools =
-      isDiscuss && !isApplyDiscuss ? DISCUSS_ALLOWED_TOOLS : baseExtraAllowed;
+    const parksQuestions = isInteractive || isSession;
+    const allowedTools = resolveAllowedTools(
+      args,
+      readExtraAllowedTools(args.projectRoot),
+    );
 
     // #083: the parked-question bridge. `canUseTool` emits the question, parks a
     // Promise keyed by the SDK's `toolUseID`, and the stdin reader resolves it
-    // from the Swift app's `{kind:"answer",toolUseId,answers}` line. Active ONLY
-    // in review mode; never installed otherwise.
+    // from the Swift app's `{kind:"answer",toolUseId,answers}` line. A parked
+    // Promise settles with `null` when it is cancelled (EOF / abort / close).
     const pendingQuestions = new Map<
       string,
-      (answers: Record<string, string>) => void
+      (answers: Record<string, string> | null) => void
     >();
     const cancelPendingQuestions = (): void => {
       for (const resolve of pendingQuestions.values()) {
-        // Resolve with an empty answer so a parked Promise can settle and node
-        // can exit on EOF/abort rather than hanging forever.
-        resolve({});
+        // Settle every parked Promise so node can exit on EOF/abort rather than
+        // hanging forever.
+        resolve(null);
       }
       pendingQuestions.clear();
     };
@@ -1605,6 +2023,10 @@ async function main(): Promise<void> {
         const line = reviewStdinBuffer.slice(0, nl).trim();
         reviewStdinBuffer = reviewStdinBuffer.slice(nl + 1);
         if (line.length === 0) {
+          continue;
+        }
+        if (isSession) {
+          handleControlLine(line);
           continue;
         }
         try {
@@ -1629,22 +2051,102 @@ async function main(): Promise<void> {
         }
       }
     };
-    if (isInteractive) {
-      process.stdin.on("data", onStdinChunk);
-      process.stdin.on("end", cancelPendingQuestions);
-      process.stdin.resume();
+
+    // #129: session state. The prompt is an async queue fed by `user` control
+    // lines; `turnPosture` is the posture of the latest pushed turn, which the
+    // PreToolUse hook enforces.
+    const inputQueue = createInputQueue<SDKUserMessage>();
+    let turnRunning = false;
+    let turnPosture: Posture = initialPosture(args);
+    let interruptRequested = false;
+    let emittedSessionId: string | undefined;
+
+    const startTurn = (text: string, posture: Posture): void => {
+      if (!inputQueue.push(userMessage(text))) {
+        return;
+      }
+      turnPosture = posture;
+      if (!turnRunning) {
+        turnRunning = true;
+        emit({ kind: "turn", state: "running" });
+      }
+    };
+
+    // Close the session: no one will answer a parked question any more, so deny
+    // it, then end the input. A running turn still finishes before the SDK
+    // stream (and the process) ends.
+    const closeSession = (): void => {
+      cancelPendingQuestions();
+      inputQueue.end();
+    };
+
+    // Assigned once `query()` exists; control lines only arrive after that
+    // because the stdin reader is attached after the query is created.
+    let interruptTurn: () => void = () => {};
+
+    const handleControlLine = (line: string): void => {
+      const control = parseControlLine(line);
+      if (!control) {
+        return;
+      }
+      switch (control.kind) {
+        case "user": {
+          const turn = sessionTurn(args, control.text, control.posture);
+          startTurn(turn.prompt, turn.posture);
+          break;
+        }
+        case "interrupt":
+          interruptTurn();
+          break;
+        case "answer": {
+          const resolve = pendingQuestions.get(control.toolUseId);
+          if (resolve) {
+            pendingQuestions.delete(control.toolUseId);
+            resolve(control.answers);
+          }
+          break;
+        }
+        case "close":
+          closeSession();
+          break;
+      }
+    };
+
+    if (isSession) {
+      startTurn(buildPrompt(args), initialPosture(args));
     }
+
+    // #129: read-only enforcement for a session's discuss turns. Under
+    // `acceptEdits` an allowlisted Write/Edit never reaches `canUseTool`, but a
+    // PreToolUse hook runs first (spike-confirmed on SDK 0.3.215).
+    const postureHook: HookCallback = async (input) => {
+      if (input.hook_event_name !== "PreToolUse") {
+        return {};
+      }
+      if (toolAllowedForPosture(input.tool_name, turnPosture)) {
+        return {};
+      }
+      return {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason:
+            `This is a read-only discussion turn: ${input.tool_name} is not `
+              + `available. Answer without modifying anything.`,
+        },
+      };
+    };
 
     const systemPrompt = buildSystemPrompt(args);
     const response = query({
-      prompt: buildPrompt(args),
+      prompt: isSession ? inputQueue : buildPrompt(args),
       options: {
         cwd: reviewCwd,
         permissionMode: "acceptEdits",
-        maxBudgetUsd: isDiscuss ? DISCUSS_MAX_BUDGET_USD : MAX_BUDGET_USD,
+        maxBudgetUsd: maxBudgetFor(args),
         allowedTools,
         ...(systemPrompt !== undefined ? { systemPrompt } : {}),
-        ...(isInteractive
+        ...(parksQuestions
           ? {
               canUseTool: async (
                 toolName: string,
@@ -1661,14 +2163,14 @@ async function main(): Promise<void> {
                     toolUseId,
                     questions: (input as { questions?: unknown }).questions,
                   });
-                  const answers = await new Promise<Record<string, string>>(
+                  const answers = await new Promise<Record<string, string> | null>(
                     (resolve) => {
                       pendingQuestions.set(toolUseId, resolve);
                       const signal = options.signal;
                       if (signal) {
                         const onAbort = () => {
                           pendingQuestions.delete(toolUseId);
-                          resolve({});
+                          resolve(null);
                         };
                         if (signal.aborted) {
                           onAbort();
@@ -1680,11 +2182,19 @@ async function main(): Promise<void> {
                       }
                     },
                   );
+                  if (answers === null && isSession) {
+                    // #129: an interrupted or closed question was never
+                    // answered; deny it rather than allow it with no answers.
+                    return {
+                      behavior: "deny" as const,
+                      message: "The user interrupted before answering this question.",
+                    };
+                  }
                   return {
                     behavior: "allow" as const,
                     updatedInput: {
                       questions: (input as { questions?: unknown }).questions,
-                      answers,
+                      answers: answers ?? {},
                     },
                   };
                 }
@@ -1699,16 +2209,39 @@ async function main(): Promise<void> {
               },
             }
           : {}),
-        ...(isDiscuss && !isApplyDiscuss
+        ...(isDiscuss && !isApplyDiscuss && !isSession
           ? { disallowedTools: DISCUSS_DISALLOWED_TOOLS }
           : {}),
+        ...(isSession ? { hooks: { PreToolUse: [{ hooks: [postureHook] }] } } : {}),
         ...(args.resume ? { resume: args.resume } : {}),
       },
     });
 
+    // #129: a real interrupt. The turn ends with an aborted `result`, and the
+    // process stays alive and idle in the same session.
+    interruptTurn = () => {
+      if (!turnRunning) {
+        return;
+      }
+      interruptRequested = true;
+      response.interrupt().catch((err: unknown) => {
+        process.stderr.write(
+          `run-task: interrupt failed: ${err instanceof Error ? err.message : String(err)}\n`,
+        );
+      });
+    };
+
+    if (parksQuestions) {
+      process.stdin.on("data", onStdinChunk);
+      // #129: stdin EOF closes a session.
+      process.stdin.on("end", isSession ? closeSession : cancelPendingQuestions);
+      process.stdin.resume();
+    }
+
     // #128: the app's Stop sends SIGTERM. Close the active query first so the
     // Claude CLI child is torn down (not orphaned) and its session transcript is
-    // left resumable for a held conversation, then exit.
+    // left resumable for a held conversation, then exit. #129: in a session this
+    // is the hard fallback; the normal stop is the `interrupt` control line.
     process.once("SIGTERM", () => {
       try {
         response.close();
@@ -1758,7 +2291,24 @@ async function main(): Promise<void> {
       }
     };
 
-    for await (const message of response) {
+    // #129: once a session's input has ended and every turn has reported its
+    // `done`, the SDK may still throw "Claude Code returned an error result"
+    // as the CLI exits after an interrupted (error) turn. The session is over
+    // and fully reported, so that trailing error is not a failure.
+    async function* sessionMessages(): AsyncGenerator<SDKMessage> {
+      try {
+        for await (const message of response) {
+          yield message;
+        }
+      } catch (err) {
+        if (inputQueue.ended && !turnRunning) {
+          return;
+        }
+        throw err;
+      }
+    }
+
+    for await (const message of isSession ? sessionMessages() : response) {
       switch (message.type) {
         case "assistant": {
           const blocks = message.message?.content;
@@ -1821,10 +2371,15 @@ async function main(): Promise<void> {
           // hands the spinner row off to the real plan row. This deferral is the
           // accepted first-cut fallback for #058 — no launcher-side
           // timestamp-scanning is done for these modes.
+          // #129: in a session only a finished action turn has the terminal
+          // contract; an interrupted turn or a discuss/apply follow-up does not.
+          const interrupted =
+            isSession && isInterruptedResult(message, interruptRequested);
           if (
             args.mode === "execute" &&
             args.taskId &&
-            !truncatingStopReasons.has(stopReason)
+            !truncatingStopReasons.has(stopReason) &&
+            (!isSession || (turnPosture === "action" && !interrupted))
           ) {
             const status = readTaskStatus(args.projectRoot, args.taskId);
             // Only override on a known, non-terminal status. An unknown status
@@ -1851,7 +2406,19 @@ async function main(): Promise<void> {
             costUsd: message.total_cost_usd ?? 0,
             turns: message.num_turns ?? 0,
             stopReason,
+            ...(interrupted ? { interrupted: true } : {}),
           });
+
+          // #129: the turn is over. The session stays open and idle unless this
+          // was a finished action turn, which closes it (clean context).
+          if (isSession) {
+            turnRunning = false;
+            interruptRequested = false;
+            emit({ kind: "turn", state: "idle" });
+            if (endsSessionAfterTurn(turnPosture, interrupted)) {
+              closeSession();
+            }
+          }
           break;
         }
         case "user": {
@@ -1893,7 +2460,21 @@ async function main(): Promise<void> {
           // Only the `init` message is part of our contract: it carries the
           // session id a follow-up discuss turn passes back via `--resume`.
           if (message.subtype === "init") {
-            emit({ kind: "session", sessionId: message.session_id });
+            if (!isSession) {
+              emit({ kind: "session", sessionId: message.session_id });
+            } else {
+              // #129: the SDK re-sends init at the start of every turn; report
+              // the session id once, and treat an init while idle as a queued
+              // turn starting.
+              if (message.session_id !== emittedSessionId) {
+                emittedSessionId = message.session_id;
+                emit({ kind: "session", sessionId: message.session_id });
+              }
+              if (!turnRunning) {
+                turnRunning = true;
+                emit({ kind: "turn", state: "running" });
+              }
+            }
           }
           break;
         }
@@ -1906,11 +2487,11 @@ async function main(): Promise<void> {
 
     // #083: the message loop ended. Settle any still-parked question and tear
     // down the stdin reader so node actually exits (an open, resumed stdin keeps
-    // the event loop alive). No-op for non-review modes, which never attached it.
-    if (isInteractive) {
+    // the event loop alive). No-op for modes that never attached it.
+    if (parksQuestions) {
       cancelPendingQuestions();
       process.stdin.off("data", onStdinChunk);
-      process.stdin.off("end", cancelPendingQuestions);
+      process.stdin.off("end", isSession ? closeSession : cancelPendingQuestions);
       process.stdin.destroy();
     }
   } catch (err) {

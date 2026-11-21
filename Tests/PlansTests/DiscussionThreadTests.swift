@@ -311,9 +311,14 @@ final class DiscussionThreadTests: XCTestCase {
         XCTAssertFalse(runner.isRunning(taskID: "7", in: "/p"))
     }
 
+    // #129: a per-plan discuss turn is a live `--session` process (covered in
+    // TaskRunnerTests). The fire-and-forget stop / reset / cancel paths below
+    // are exercised through the whole-project discussion, which stays a
+    // single-turn process.
+
     func testStopAllRunningTerminatesDiscussRuns() {
         let (runner, recorder) = makeRunner()
-        runner.ask(projectPath: "/p", taskID: "7", question: "q")
+        runner.askProject(projectPath: "/p", question: "q")
         recorder.runs[0].markRunningForTesting(projectPath: "/p")
         runner.stopAllRunning()
         XCTAssertFalse(recorder.runs[0].isRunning)
@@ -321,12 +326,12 @@ final class DiscussionThreadTests: XCTestCase {
 
     func testResetDiscussionClearsThreadAndStopsInFlightRun() {
         let (runner, recorder) = makeRunner()
-        runner.ask(projectPath: "/p", taskID: "7", question: "q")
+        runner.askProject(projectPath: "/p", question: "q")
         let run = recorder.runs[0]
         run.markRunningForTesting(projectPath: "/p")
-        runner.resetDiscussion(projectPath: "/p", taskID: "7")
+        runner.resetDiscussion(projectPath: "/p", taskID: "")
         XCTAssertFalse(run.isRunning)
-        let thread = runner.thread(projectPath: "/p", taskID: "7")
+        let thread = runner.thread(projectPath: "/p", taskID: "")
         XCTAssertTrue(thread.turns.isEmpty)
         XCTAssertFalse(thread.isBusy)
         // A late event from the stopped run must not resurrect the thread.
@@ -338,16 +343,16 @@ final class DiscussionThreadTests: XCTestCase {
 
     func testCancelDiscussionTurnStopsRunKeepsHistoryAndResumesNextAsk() {
         let (runner, recorder) = makeRunner()
-        runner.ask(projectPath: "/p", taskID: "7", question: "q1")
+        runner.askProject(projectPath: "/p", question: "q1")
         recorder.runs[0].ingestForTesting(#"{"kind":"reply","text":"a","sessionId":"sess-1"}"# + "\n"
             + #"{"kind":"done","costUsd":0.1,"turns":1,"stopReason":"end_turn"}"# + "\n")
         recorder.finishers[0]()
-        runner.ask(projectPath: "/p", taskID: "7", question: "q2")
+        runner.askProject(projectPath: "/p", question: "q2")
         let run = recorder.runs[1]
         run.markRunningForTesting(projectPath: "/p")
-        runner.cancelDiscussionTurn(projectPath: "/p", taskID: "7")
+        runner.cancelDiscussionTurn(projectPath: "/p", taskID: "")
         XCTAssertFalse(run.isRunning)
-        let thread = runner.thread(projectPath: "/p", taskID: "7")
+        let thread = runner.thread(projectPath: "/p", taskID: "")
         XCTAssertFalse(thread.isBusy)
         XCTAssertEqual(thread.turns.count, 2)
         XCTAssertTrue(thread.turns[1].isCancelled)
@@ -359,7 +364,7 @@ final class DiscussionThreadTests: XCTestCase {
         XCTAssertNil(thread.turns[1].reply)
         XCTAssertNil(thread.turns[1].error)
         XCTAssertEqual(thread.sessionID, "sess-1")
-        runner.ask(projectPath: "/p", taskID: "7", question: "q3")
+        runner.askProject(projectPath: "/p", question: "q3")
         XCTAssertEqual(recorder.runs.count, 3)
         XCTAssertEqual(recorder.runs[2].resume, "sess-1")
     }
@@ -425,5 +430,35 @@ final class DiscussionThreadTests: XCTestCase {
         runner.ask(projectPath: "/p", taskID: "7", question: "and then?", apply: true)
         XCTAssertEqual(recorder.runs.last?.resume, "s-held")
         XCTAssertTrue(recorder.runs.last?.apply ?? false)
+    }
+
+    // MARK: - #129 session discuss turns
+
+    /// A session discuss turn that parks on `AskUserQuestion` shows a
+    /// waiting-for-answer activity line (the form itself lives in the dock).
+    func testQuestionSetsWaitingActivityOnThePendingTurn() {
+        let thread = DiscussionThread()
+        thread.beginTurn(question: "which?")
+        thread.apply(.question(toolUseId: "tu-1", questions: []))
+        XCTAssertEqual(thread.turns[0].activity, DiscussionThread.waitingForAnswerActivity)
+        XCTAssertTrue(thread.turns[0].isPending)
+    }
+
+    /// An interrupted session turn is marked cancelled even after its `done`
+    /// already cleared `isPending`; the session and activeRun are untouched.
+    func testMarkLastTurnInterruptedCancelsAFinishedTurn() {
+        let thread = DiscussionThread()
+        thread.beginTurn(question: "why?")
+        thread.apply(.session(id: "s-1"))
+        thread.apply(.activity(tool: "Read", detail: nil))
+        thread.apply(.done(costUsd: 0, turns: 1, stopReason: nil, interrupted: true))
+        let run = TaskRun(taskID: "7", mode: .discuss)
+        thread.activeRun = run
+        thread.markLastTurnInterrupted()
+        XCTAssertTrue(thread.turns[0].isCancelled)
+        XCTAssertFalse(thread.turns[0].isPending)
+        XCTAssertNil(thread.turns[0].activity)
+        XCTAssertEqual(thread.sessionID, "s-1")
+        XCTAssertTrue(thread.activeRun === run)
     }
 }

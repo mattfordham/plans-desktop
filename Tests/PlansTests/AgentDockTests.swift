@@ -296,4 +296,48 @@ final class AgentDockTests: XCTestCase {
         XCTAssertEqual(AgentDock.ConversationButton.closeConversation.title, "Close conversation")
         XCTAssertEqual(AgentDock.ConversationButton.newConversation.title, "New conversation")
     }
+
+    // MARK: - Live session states (#129)
+
+    /// A discuss turn running inside a live session that parks on a question
+    /// shows the question form above the composer, like an action run.
+    @MainActor
+    func testParkedSessionDiscussTurnShowsQuestionWithComposer() {
+        XCTAssertEqual(AgentDock.dockFooterMode(state: .needsInput, canDiscuss: true),
+                       .question(composer: true))
+        XCTAssertEqual(buttons(hold: held, state: .needsInput, status: .inProgress), [.stop])
+    }
+
+    /// A message delivered into the held live session reads as discussing;
+    /// once that turn ends the idle live session still reads as held.
+    @MainActor
+    func testLiveSessionDiscussTurnAndIdleHeldSessionLabels() {
+        XCTAssertEqual(AgentDock.statusPillLabel(state: .working(.discuss), isHeld: true),
+                       "Discussing…")
+        XCTAssertEqual(buttons(hold: held, state: .working(.discuss), status: .inProgress), [.stop])
+        XCTAssertEqual(AgentDock.statusPillLabel(state: .idle, isHeld: true),
+                       "Interrupted · conversation held")
+        XCTAssertEqual(AgentDock.composerPlaceholder(state: .idle, isHeld: true),
+                       "Discuss the interrupted run…")
+        XCTAssertEqual(buttons(hold: held, status: .inProgress),
+                       [.continueRun(.execute), .closeConversation])
+    }
+
+    /// The tooltips say what the buttons do with a live session: Stop
+    /// interrupts and keeps the conversation, Continue carries on in the live
+    /// session, Close conversation also ends its agent process.
+    @MainActor
+    func testButtonHelpReflectsTheLiveSession() {
+        XCTAssertEqual(AgentDock.buttonHelp(.stop, hasLiveSession: true),
+                       "Interrupt the agent — the conversation stays open")
+        XCTAssertEqual(AgentDock.buttonHelp(.stop, hasLiveSession: false), "Stop the agent")
+        XCTAssertEqual(AgentDock.buttonHelp(.continueRun(.execute), hasLiveSession: true),
+                       "Carry on the interrupted execute run in its live session")
+        XCTAssertEqual(AgentDock.buttonHelp(.continueRun(.execute), hasLiveSession: false),
+                       "Carry on the interrupted execute run in the same conversation")
+        XCTAssertEqual(AgentDock.buttonHelp(.closeConversation, hasLiveSession: true),
+                       "End the held conversation and close its agent — the next action starts clean")
+        XCTAssertEqual(AgentDock.buttonHelp(.execute, hasLiveSession: true),
+                       "Run Execute in the held conversation")
+    }
 }

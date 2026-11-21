@@ -19,7 +19,24 @@ private let runnerLog = Logger(subsystem: "com.plans.desktop", category: "TaskRu
 /// - `{"kind":"session","sessionId":"…"}`
 /// - `{"kind":"reply","text":"…","sessionId":"…"}`
 /// - `{"kind":"done","costUsd":<number>,"turns":<number>,"stopReason":"…"}`
+///   (`"interrupted":true` is added only for a `--session` turn ended by an
+///   `interrupt`, #129)
 /// - `{"kind":"error","message":"…"}`
+/// - `{"kind":"captured","taskId":"…"}` (#100)
+/// - `{"kind":"question","toolUseId":"…","questions":[…]}` (#083; answered with
+///   an `answer` line on stdin)
+/// - `{"kind":"turn","state":"running"|"idle"}` (#129, `--session` only):
+///   `running` when a turn starts, `idle` right after that turn's `done`. The
+///   process stays alive between turns; `done.costUsd` is cumulative across
+///   the session, `turns` per turn.
+///
+/// A `--session` run (#129) is driven by control lines on its stdin
+/// (`TaskRun.userLine` / `interruptLine` / `closeLine` / `answerLine`):
+/// `{"kind":"user","text","posture":"discuss"|"apply"|"action"}`,
+/// `{"kind":"interrupt"}`, `{"kind":"answer","toolUseId","answers"}` and
+/// `{"kind":"close"}` (EOF also closes). `close` is graceful (a running turn
+/// finishes); `interrupt` then `close` stops fast. Only a cleanly finished
+/// `action` turn makes the process exit on its own.
 ///
 /// As long as this enum decodes those shapes, the UI never needs to know
 /// the SDK changed — the NDJSON contract is the only coupling point.
@@ -81,8 +98,12 @@ enum RunEvent: Codable, Equatable {
     case activity(tool: String, detail: String?)
     /// Streamed assistant text (per-turn, not token-streamed).
     case text(chunk: String)
-    /// Terminal success line carrying the run summary.
-    case done(costUsd: Double, turns: Int, stopReason: String?)
+    /// Terminal success line carrying the run summary. In a `--session` run
+    /// (#129) it ends one TURN, not the process: `costUsd` is cumulative across
+    /// the session, `turns` is per turn, and `interrupted` is true only for a
+    /// turn ended by an `interrupt` control line (the wire key is present only
+    /// then).
+    case done(costUsd: Double, turns: Int, stopReason: String?, interrupted: Bool = false)
     /// Terminal error line carrying a human-readable message.
     case error(message: String)
     /// A NON-terminal signal (task #092): the agent reached for a tool that was
@@ -108,9 +129,20 @@ enum RunEvent: Codable, Equatable {
     /// Emitted ONLY by a `.review` run; NON-terminal — the run keeps going once
     /// answered.
     case question(toolUseId: String, questions: [ReviewQuestion])
+    /// A `--session` turn boundary (#129): `running` when a turn starts (the
+    /// first one precedes `session`), `idle` immediately after that turn's
+    /// `done`. NON-terminal — an idle session process stays alive awaiting
+    /// stdin.
+    case turn(state: TurnState)
+
+    /// The two `turn` event states of the session protocol (#129).
+    enum TurnState: String, Codable, Equatable {
+        case running, idle
+    }
 
     private enum CodingKeys: String, CodingKey {
         case kind, tool, detail, chunk, costUsd, turns, stopReason, message, sessionId, text, taskId, toolUseId, questions
+        case interrupted, state
     }
 
     init(from decoder: Decoder) throws {
@@ -128,7 +160,9 @@ enum RunEvent: Codable, Equatable {
             let costUsd = try container.decode(Double.self, forKey: .costUsd)
             let turns = try container.decode(Int.self, forKey: .turns)
             let stopReason = try container.decodeIfPresent(String.self, forKey: .stopReason)
-            self = .done(costUsd: costUsd, turns: turns, stopReason: stopReason)
+            let interrupted = try container.decodeIfPresent(Bool.self, forKey: .interrupted) ?? false
+            self = .done(costUsd: costUsd, turns: turns, stopReason: stopReason,
+                         interrupted: interrupted)
         case "error":
             let message = try container.decode(String.self, forKey: .message)
             self = .error(message: message)
@@ -152,6 +186,11 @@ enum RunEvent: Codable, Equatable {
             let toolUseId = try container.decode(String.self, forKey: .toolUseId)
             let questions = try container.decode([ReviewQuestion].self, forKey: .questions)
             self = .question(toolUseId: toolUseId, questions: questions)
+        case "turn":
+            // #129: a session turn boundary. An unknown state throws, so the
+            // line is skipped like an unknown kind.
+            let state = try container.decode(TurnState.self, forKey: .state)
+            self = .turn(state: state)
         default:
             // Unknown `kind`: throw a clear DecodingError. The caller
             // (`RunEvent.parseLines`) catches per-line decode failures and skips
@@ -175,11 +214,14 @@ enum RunEvent: Codable, Equatable {
         case let .text(chunk):
             try container.encode("text", forKey: .kind)
             try container.encode(chunk, forKey: .chunk)
-        case let .done(costUsd, turns, stopReason):
+        case let .done(costUsd, turns, stopReason, interrupted):
             try container.encode("done", forKey: .kind)
             try container.encode(costUsd, forKey: .costUsd)
             try container.encode(turns, forKey: .turns)
             try container.encodeIfPresent(stopReason, forKey: .stopReason)
+            if interrupted {
+                try container.encode(true, forKey: .interrupted)
+            }
         case let .error(message):
             try container.encode("error", forKey: .kind)
             try container.encode(message, forKey: .message)
@@ -200,6 +242,9 @@ enum RunEvent: Codable, Equatable {
             try container.encode("question", forKey: .kind)
             try container.encode(toolUseId, forKey: .toolUseId)
             try container.encode(questions, forKey: .questions)
+        case let .turn(state):
+            try container.encode("turn", forKey: .kind)
+            try container.encode(state, forKey: .state)
         }
     }
 
@@ -470,6 +515,15 @@ struct RunCompletionGate {
     }
 }
 
+/// The per-turn posture of a `--session` run's `user` control line (#129),
+/// mirroring `run-task.ts`: `discuss` is read-only (the runner wraps the text
+/// in its read-only follow-up prompt), `apply` may edit this plan's file
+/// (may-apply prompt), and `action` is sent verbatim (Continue nudges, slash
+/// commands). A cleanly finished `action` turn ends the session process.
+enum SessionPosture: String, Equatable {
+    case discuss, apply, action
+}
+
 /// Spawns and supervises the bundled Node Agent-SDK process (`run-task.js`) for
 /// a SINGLE task run, decoding its NDJSON progress stream into observable state
 /// the detail-view sheet and card rows render.
@@ -550,6 +604,14 @@ final class TaskRun {
     /// `--review-location <raw>` flag. `nil` for every non-review mode (the
     /// argument builder emits the flag only when mode is `.review`).
     let reviewLocation: ReviewLocation?
+
+    /// True for a persistent streaming-input run (#129): `arguments` appends
+    /// `--session`, `spawn` always creates the stdin pipe, and the process
+    /// survives turn ends (an interrupted or discuss/apply turn leaves it alive
+    /// and idle). Turn boundaries drive `turnActive` / `onTurnEnd`; the process
+    /// exiting still finishes the run through `finish`. Defaults false so every
+    /// fire-and-forget launch is unchanged.
+    let session: Bool
 
     /// The Agent SDK session id this run resumes, passed to the runner as
     /// `--resume <id>` so the agent keeps the earlier conversation's context.
@@ -678,6 +740,29 @@ final class TaskRun {
         let questions: [ReviewQuestion]
     }
 
+    /// True while a `--session` turn is in flight (#129): set by `turn running`,
+    /// cleared by `turn idle` and by `finish`. SEPARATE from `isRunning` (the
+    /// process is alive): an idle held session is running but not turn-active.
+    private(set) var turnActive = false
+
+    /// Whether the most recent session turn ended interrupted (its `done`
+    /// carried `interrupted: true`). Reset when the next turn starts.
+    private(set) var lastTurnInterrupted = false
+
+    /// The posture of the active (or, once idle, the last) session turn, or
+    /// `nil` before the first turn starts. The first turn takes the launch
+    /// posture (`initialPosture`), each later one the posture its `send` used.
+    private(set) var turnPosture: SessionPosture?
+
+    /// Postures of turns sent but not yet started, in order. Seeded with the
+    /// launch posture; `send` appends, `turn running` pops the front.
+    private var pendingTurnPostures: [SessionPosture] = []
+
+    /// Fired on `turn idle` (#129) with whether that turn was interrupted. The
+    /// process stays alive and `onFinish` is NOT called; a turn ended by the
+    /// process exiting goes through `finish` instead and does not fire this.
+    var onTurnEnd: ((_ interrupted: Bool) -> Void)?
+
     /// The write end of an interactive run's stdin pipe (#083), used by
     /// `answer(...)` to feed the agent the user's selection. Created ONLY for a
     /// `.review` / `.complete` run in `spawn` (`RunMode.isInteractive`); closed
@@ -729,6 +814,7 @@ final class TaskRun {
          resume: String? = nil,
          apply: Bool = false,
          reviewLocation: ReviewLocation? = nil,
+         session: Bool = false,
          outcomeLog: RunOutcomeLog = RunOutcomeLog(),
          now: @escaping () -> String = { ISO8601DateFormatter().string(from: Date()) }) {
         _ = TaskRun.ignoreSIGPIPE
@@ -742,6 +828,8 @@ final class TaskRun {
         self.resume = resume
         self.apply = apply
         self.reviewLocation = reviewLocation
+        self.session = session
+        self.pendingTurnPostures = session ? [Self.initialPosture(mode: mode, apply: apply)] : []
         self.outcomeLog = outcomeLog
         self.now = now
     }
@@ -765,6 +853,10 @@ final class TaskRun {
         reply = nil
         wasStopped = false
         endedWhileParked = false
+        turnActive = false
+        lastTurnInterrupted = false
+        turnPosture = nil
+        pendingTurnPostures = session ? [Self.initialPosture(mode: mode, apply: apply)] : []
         buffer = Data()
         completionGate = RunCompletionGate()
         spawnGeneration += 1
@@ -791,6 +883,7 @@ final class TaskRun {
         let resume = self.resume
         let apply = self.apply
         let reviewLocation = self.reviewLocation
+        let session = self.session
         _Concurrency.Task { [weak self] in
             // One login-shell lookup yields both node and the login PATH; the
             // PATH becomes the child's so `npx`-launched MCP servers resolve.
@@ -813,7 +906,8 @@ final class TaskRun {
             self.spawn(nodePath: nodePath, loginPath: loginPath, scriptURL: scriptURL,
                        projectPath: projectPath, taskID: taskID, mode: mode,
                        description: description, deep: deep, keep: keep,
-                       resume: resume, apply: apply, reviewLocation: reviewLocation)
+                       resume: resume, apply: apply, reviewLocation: reviewLocation,
+                       session: session)
         }
     }
 
@@ -847,7 +941,8 @@ final class TaskRun {
                                       taskID: String, mode: RunMode,
                                       description: String?, deep: Bool, keep: Bool,
                                       resume: String?, apply: Bool = false,
-                                      reviewLocation: ReviewLocation? = nil) -> [String] {
+                                      reviewLocation: ReviewLocation? = nil,
+                                      session: Bool = false) -> [String] {
         var arguments = [
             scriptPath,
             "--project-root", projectPath,
@@ -903,6 +998,12 @@ final class TaskRun {
         if mode == .discuss, apply {
             arguments += ["--apply"]
         }
+        // `--session` (#129) is a valueless flag selecting the persistent
+        // streaming-input runner (stdin control lines, per-turn events).
+        // Appended BEFORE `--resume` so `--resume` stays last.
+        if session {
+            arguments += ["--session"]
+        }
         // `--resume` continues a prior Agent SDK session. Since #128 it is
         // emitted for ANY mode when given (a held, interrupted session can be
         // continued by any action), always LAST. Callers pass nil when nothing
@@ -916,7 +1017,7 @@ final class TaskRun {
     private func spawn(nodePath: String, loginPath: String?, scriptURL: URL,
                        projectPath: String, taskID: String, mode: RunMode,
                        description: String?, deep: Bool, keep: Bool, resume: String?,
-                       apply: Bool, reviewLocation: ReviewLocation?) {
+                       apply: Bool, reviewLocation: ReviewLocation?, session: Bool) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: nodePath)
         // Give the child the login-shell PATH instead of the bare launchd one a
@@ -932,7 +1033,8 @@ final class TaskRun {
         proc.arguments = Self.arguments(
             scriptPath: scriptURL.path, projectPath: projectPath, taskID: taskID,
             mode: mode, description: description, deep: deep, keep: keep,
-            resume: resume, apply: apply, reviewLocation: reviewLocation
+            resume: resume, apply: apply, reviewLocation: reviewLocation,
+            session: session
         )
 
         let stdoutPipe = Pipe()
@@ -943,8 +1045,9 @@ final class TaskRun {
         // #083: a guided review (and an interactive complete) answers
         // `AskUserQuestion` over stdin. Only those modes get a stdin pipe; every
         // other mode leaves `standardInput` nil (and the child inherits/ignores
-        // stdin as before).
-        if mode.isInteractive {
+        // stdin as before). A `--session` run (#129) is driven entirely over
+        // stdin, so it always gets one.
+        if mode.isInteractive || session {
             let stdinPipe = Pipe()
             proc.standardInput = stdinPipe
             standardInput = stdinPipe
@@ -1121,10 +1224,24 @@ final class TaskRun {
 
     /// Applies one decoded event to observable state: append to the log, and
     /// fan terminal events out to the dedicated `summary` / `error` fields.
+    ///
+    /// #129: in a `--session` run, a discuss/apply-posture turn is rendered by
+    /// the plan's discussion thread, so its events are NOT appended to `lines`
+    /// (the run log stays the action turns' log). The posture is read AFTER the
+    /// event is applied, so a turn's own `turn running` is classified by it.
     private func handle(_ event: RunEvent) {
-        lines.append(LoggedEvent(event: event))
+        var endedTurn = false
+        defer {
+            if !(session && PlanAgent.isDiscussionTurn(self)) {
+                lines.append(LoggedEvent(event: event))
+            }
+            onEvent?(event)
+            if endedTurn {
+                onTurnEnd?(lastTurnInterrupted)
+            }
+        }
         switch event {
-        case let .done(costUsd, turns, stopReason):
+        case let .done(costUsd, turns, stopReason, interrupted):
             // Always record the cost/turns summary. When the run did not finish
             // the task — cut short by a cap (budget/turns) OR stranded at
             // in-progress without reaching review (task #058) — ALSO set `error`
@@ -1132,6 +1249,7 @@ final class TaskRun {
             // re-run to finish it.
             summary = (costUsd: costUsd, turns: turns)
             lastStopReason = stopReason
+            lastTurnInterrupted = interrupted
             if let failureMessage = Self.truncationError(for: stopReason, mode: mode), error == nil {
                 error = failureMessage
             }
@@ -1158,10 +1276,29 @@ final class TaskRun {
             // as the pending question so the review panel can render the choices;
             // NON-terminal — the run resumes once `answer(...)` is sent.
             pendingQuestion = PendingReviewQuestion(toolUseId: toolUseId, questions: questions)
+        case .turn(.running):
+            // #129: a session turn started. Per-turn state resets (reply, the
+            // interrupted flag, and the error/summary/stop reason, so a turn's
+            // failure never leaks into the next); the turn takes the posture of
+            // the message that started it.
+            turnActive = true
+            lastTurnInterrupted = false
+            reply = nil
+            error = nil
+            summary = nil
+            lastStopReason = nil
+            if !pendingTurnPostures.isEmpty {
+                turnPosture = pendingTurnPostures.removeFirst()
+            }
+        case .turn(.idle):
+            // #129: the turn ended with the process alive. A parked question
+            // can't outlive its turn (the runner denied it).
+            pendingQuestion = nil
+            endedTurn = turnActive
+            turnActive = false
         case .activity, .text:
             break
         }
-        onEvent?(event)
     }
 
     /// Serializes one `answer` NDJSON line for the review stdin contract (#083).
@@ -1199,7 +1336,82 @@ final class TaskRun {
         }
     }
 
+    // MARK: - Session control lines (#129)
+
+    /// The first turn's posture for a session launched in `mode` (mirrors
+    /// `run-task.ts`): discuss is `discuss`, discuss `--apply` is `apply`, and
+    /// every other mode is `action`.
+    nonisolated static func initialPosture(mode: RunMode, apply: Bool) -> SessionPosture {
+        guard mode == .discuss else { return .action }
+        return apply ? .apply : .discuss
+    }
+
+    /// Serializes one `user` control line: a follow-up message for a session
+    /// run with its per-turn posture. Sorted keys, newline-terminated.
+    nonisolated static func userLine(text: String, posture: SessionPosture) -> String {
+        controlLine(["kind": "user", "text": text, "posture": posture.rawValue])
+    }
+
+    /// Serializes the `interrupt` control line (stop the current turn; the
+    /// session process stays alive and idle).
+    nonisolated static func interruptLine() -> String {
+        controlLine(["kind": "interrupt"])
+    }
+
+    /// Serializes the `close` control line (graceful: denies a parked question
+    /// and ends input; a running turn still finishes).
+    nonisolated static func closeLine() -> String {
+        controlLine(["kind": "close"])
+    }
+
+    /// One sorted-keys JSON object plus a newline, the stdin wire shape.
+    private nonisolated static func controlLine(_ obj: [String: Any]) -> String {
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: obj, options: [.sortedKeys]),
+            let json = String(data: data, encoding: .utf8) else {
+            return ""
+        }
+        return json + "\n"
+    }
+
+    /// Sends a follow-up message into the live session (#129). Blank text is
+    /// ignored (the runner would drop it, desyncing `pendingTurnPostures`). A
+    /// no-op without a stdin pipe.
+    func send(text: String, posture: SessionPosture) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, standardInput != nil else { return }
+        pendingTurnPostures.append(posture)
+        writeControlLine(Self.userLine(text: trimmed, posture: posture))
+    }
+
+    /// Interrupts the session's current turn (#129); the runner ignores it when
+    /// idle. The process stays alive — this is NOT `stop()`.
+    func interrupt() {
+        writeControlLine(Self.interruptLine())
+    }
+
+    /// Asks the session to close gracefully (#129). The pipe is left open;
+    /// `finish` closes it when the process exits. For a fast stop, `interrupt()`
+    /// first; `stop()` (SIGTERM) remains the hard stop.
+    func close() {
+        writeControlLine(Self.closeLine())
+    }
+
+    /// Writes one control line on `answerQueue` (shared with `answer`, so lines
+    /// never interleave), swallowing a broken-pipe error like `answer` does.
+    private func writeControlLine(_ line: String) {
+        guard let handle = standardInput?.fileHandleForWriting else { return }
+        answerQueue.async {
+            try? handle.write(contentsOf: Data(line.utf8))
+        }
+    }
+
     #if DEBUG
+    /// Test seam: waits for every queued stdin write to land. DEBUG-only.
+    func flushStandardInputForTesting() {
+        answerQueue.sync {}
+    }
+
     /// Test seam: exposes the review-only stdin pipe so tests can assert it is
     /// created for `.review` and nil otherwise, without spawning a process.
     var standardInputForTesting: Pipe? { standardInput }
@@ -1207,7 +1419,7 @@ final class TaskRun {
     /// Test seam: runs the review-only stdin-pipe creation path (`spawn`'s
     /// `mode == .review` branch) WITHOUT spawning a process. DEBUG-only.
     func makeStandardInputForTesting() {
-        if mode.isInteractive {
+        if mode.isInteractive || session {
             standardInput = Pipe()
         }
     }
@@ -1281,6 +1493,8 @@ final class TaskRun {
         if let error, self.error == nil { self.error = error }
         phase = nil
         isRunning = false
+        // #129: a turn can't outlive its process; no `onTurnEnd` here.
+        turnActive = false
         // #083: a finishing review run abandons any still-parked question and
         // closes its stdin pipe's write end so the child (if still draining) sees
         // EOF. Best-effort — ignore a close error on an already-torn-down handle.
@@ -1627,20 +1841,24 @@ final class TaskRunner {
     private func launchRun(_ run: TaskRun, agent: PlanAgent, projectPath: String) {
         let onFinish: () -> Void = { [weak self, weak agent, weak run] in
             guard let agent, let run else { return }
+            if run.session {
+                self?.sessionProcessEnded(run, agent: agent, projectPath: projectPath)
+                return
+            }
             agent.completeRunSegment(run, projectRoot: projectPath)
             // #128 review: a composer message sent while this run was live
             // stopped it; launch that discuss turn now that the agent is idle and
             // `nextHold` has held the stopped run's session.
-            if let queued = agent.takeQueuedSend() {
-                self?.launchDiscuss(agent: agent, projectPath: queued.projectPath,
-                                    taskID: queued.taskID, question: queued.question,
-                                    apply: queued.apply, onApplied: queued.onApplied)
-            }
+            self?.drainQueuedSend(agent)
             self?.onAnyRunFinished?(projectPath)
         }
-        run.onEvent = { [weak agent, weak run] _ in
-            guard let agent, let run else { return }
-            agent.syncStateFromRun(run)
+        if run.session {
+            wireSession(run, agent: agent, projectPath: projectPath)
+        } else {
+            run.onEvent = { [weak agent, weak run] _ in
+                guard let agent, let run else { return }
+                agent.syncStateFromRun(run)
+            }
         }
         #if DEBUG
         if let launcher = runLauncherForTesting {
@@ -1649,6 +1867,194 @@ final class TaskRunner {
         }
         #endif
         run.start(projectPath: projectPath, onFinish: onFinish)
+    }
+
+    // MARK: - Live sessions (#129)
+
+    /// Wires a `--session` run into its plan's agent (#129). The process is the
+    /// agent's `liveSession` from launch until it exits or is handed off. While
+    /// a turn runs, the run sits in the slot matching the turn: `currentRun` for
+    /// an action turn (its events drive the gate and its `.run` log segment) or
+    /// `thread.activeRun` for a discuss/apply turn (its events fold into the
+    /// thread's pending turn via `applyDiscussEvent`). Between turns it is in
+    /// neither slot, so an idle held session never reads as a running task.
+    /// Events and turn ends from a session the agent no longer tracks (closed,
+    /// handed off) are ignored.
+    private func wireSession(_ run: TaskRun, agent: PlanAgent, projectPath: String) {
+        agent.adoptLiveSession(run)
+        run.onEvent = { [weak agent, weak run] event in
+            guard let agent, let run, agent.liveSession === run else { return }
+            if agent.thread.activeRun === run {
+                agent.applyDiscussEvent(event)
+                agent.syncStateFromRun(run)
+            } else if agent.currentRun === run {
+                agent.syncStateFromRun(run)
+            }
+        }
+        run.onTurnEnd = { [weak self, weak agent, weak run] interrupted in
+            guard let self, let agent, let run else { return }
+            self.sessionTurnEnded(run, agent: agent, projectPath: projectPath,
+                                  interrupted: interrupted)
+        }
+    }
+
+    /// A session turn ended with the process alive (#129).
+    ///
+    /// - An action turn reloads the store (the agent may have written plan
+    ///   files). A finished one returns at once: the runner exits the process
+    ///   (a finished action closes its session) and `sessionProcessEnded`
+    ///   completes the run segment. An interrupted one is the held
+    ///   conversation: `endSessionTurn` holds the session and idles the gate,
+    ///   and the run is released from `currentRun` (its log stays).
+    /// - A discuss/apply turn completes (or is marked cancelled) on the thread,
+    ///   and a clean apply turn runs its `onApplied`.
+    ///
+    /// Either way a message queued behind the interrupt is then delivered into
+    /// the same, now idle, session.
+    private func sessionTurnEnded(_ run: TaskRun, agent: PlanAgent, projectPath: String,
+                                  interrupted: Bool) {
+        guard agent.liveSession === run else { return }
+        if agent.currentRun === run {
+            guard interrupted else { return }
+            agent.endSessionTurn(run, projectRoot: projectPath)
+            agent.releaseSessionTurn(run)
+            onAnyRunFinished?(projectPath)
+        } else if agent.thread.activeRun === run {
+            let applied = sessionApplied.removeValue(forKey: ObjectIdentifier(run))
+            agent.endSessionDiscussTurn(run, projectRoot: projectPath, interrupted: interrupted)
+            if !interrupted, run.error == nil, agent.thread.turns.last?.error == nil {
+                applied?()
+            }
+        } else {
+            return
+        }
+        drainQueuedSend(agent)
+    }
+
+    /// A session process exited (#129): forget it as the live session, then
+    /// finish whatever turn it was running — an action turn through the normal
+    /// `completeRunSegment` path (which also reloads the store), a discuss turn
+    /// through `completeDiscussTurn`. An idle or handed-off session's exit
+    /// touches nothing else, so it can never idle a gate another run now holds.
+    private func sessionProcessEnded(_ run: TaskRun, agent: PlanAgent, projectPath: String) {
+        sessionApplied[ObjectIdentifier(run)] = nil
+        if agent.liveSession === run {
+            agent.dropLiveSession()
+        }
+        if agent.currentRun === run {
+            agent.completeRunSegment(run, projectRoot: projectPath)
+            drainQueuedSend(agent)
+            onAnyRunFinished?(projectPath)
+        } else if agent.thread.activeRun === run {
+            agent.completeDiscussTurn(error: run.error, cwd: projectPath,
+                                      resumedFrom: run.resume)
+            agent.thread.activeRun = nil
+            drainQueuedSend(agent)
+        }
+    }
+
+    /// Launches (or, with a live idle session, delivers) the composer message
+    /// queued behind an interrupt, once the agent is idle.
+    private func drainQueuedSend(_ agent: PlanAgent) {
+        guard let queued = agent.takeQueuedSend() else { return }
+        launchDiscuss(agent: agent, projectPath: queued.projectPath,
+                      taskID: queued.taskID, question: queued.question,
+                      apply: queued.apply, onApplied: queued.onApplied)
+    }
+
+    /// The `onApplied` callbacks of apply-posture session turns in flight,
+    /// keyed by the session run (one turn per session at a time).
+    private var sessionApplied: [ObjectIdentifier: () -> Void] = [:]
+
+    /// The agent's live session process when it can take a new message now:
+    /// alive, between turns, with the agent idle.
+    private func idleLiveSession(_ agent: PlanAgent) -> TaskRun? {
+        guard agent.canStartNow, let live = agent.liveSession,
+              live.session, live.isRunning, !live.turnActive else { return nil }
+        return live
+    }
+
+    /// The live session when it is the thing the agent is busy with (or the
+    /// agent is idle), so a send or Stop should act on it; `nil` when the agent
+    /// is busy with a non-session run (e.g. a kept review).
+    private func sessionInUse(_ agent: PlanAgent) -> TaskRun? {
+        guard let live = agent.liveSession, live.isRunning else { return nil }
+        if agent.canStartNow || agent.currentRun === live || agent.activeDiscussRun === live {
+            return live
+        }
+        return nil
+    }
+
+    /// Interrupts a session's turn (#129). Before its first turn has started
+    /// the runner would ignore an `interrupt`, so a still-launching session is
+    /// stopped (SIGTERM) instead.
+    private func interruptOrStop(_ run: TaskRun) {
+        if run.turnPosture == nil && !run.turnActive {
+            run.stop()
+        } else {
+            run.interrupt()
+        }
+    }
+
+    /// Detaches and closes a session the agent no longer uses (hand-off, Close
+    /// conversation, New conversation): its late events and turn ends are
+    /// ignored; a running turn is interrupted first so `close` takes effect
+    /// promptly.
+    private func retireSession(_ run: TaskRun) {
+        run.onEvent = nil
+        run.onTurnEnd = nil
+        sessionApplied[ObjectIdentifier(run)] = nil
+        if run.turnActive { run.interrupt() }
+        run.close()
+    }
+
+    /// Hands off the agent's live session before a fresh launch (#129): the
+    /// session's cwd, system prompt and allowlist are fixed when its query
+    /// starts, so an action chip closes it and launches a new process that
+    /// resumes the held id instead of pushing the action into it.
+    private func handOffLiveSession(_ agent: PlanAgent) {
+        if let live = agent.dropLiveSession() {
+            retireSession(live)
+        }
+    }
+
+    /// The text Continue sends (posture `action`, verbatim) into the plan's
+    /// live held session (#129). Pure so it is testable.
+    nonisolated static func continueText(mode: RunMode) -> String {
+        "Continue the interrupted \(mode.actionName) run from where you left off and see it through to the end."
+    }
+
+    /// Continue for a held conversation (#129): when the plan's live session is
+    /// idle and was launched in the held mode, re-enter its run segment and send
+    /// `continueText` as an `action` turn, so the agent carries on in the same
+    /// process (a clean finish then exits it, clearing the hold). Returns false
+    /// — the caller falls back to the action's modal, which launches with
+    /// `--resume` — when nothing is held, there is no idle live session, or it
+    /// was launched for another mode.
+    @discardableResult
+    func continueHeld(projectPath: String, taskID: String) -> Bool {
+        guard let agent = agent(for: taskID, in: projectPath),
+              let hold = agent.hold,
+              let live = idleLiveSession(agent),
+              live.mode == hold.mode, Self.resumesHeldSession(live.mode),
+              agent.beginRunSegment(live) else { return false }
+        live.send(text: Self.continueText(mode: hold.mode), posture: .action)
+        return true
+    }
+
+    /// Answers `run`'s parked question and re-syncs its agent's gate at once
+    /// (a discuss turn returns to `working(.discuss)`, an action to its mode),
+    /// rather than waiting for the run's next event.
+    func answer(_ run: TaskRun, toolUseId: String, answers: [String: String]) {
+        run.answer(toolUseId: toolUseId, answers: answers)
+        let key = Self.runKey(projectPath: run.runProjectPath ?? "", taskID: run.taskID)
+        agents[key]?.syncStateFromRun(run)
+    }
+
+    /// The run whose parked question the agent at `key` is waiting on (the
+    /// current run, the live session, or a discuss turn), else its current run.
+    func questionRun(forKey key: String) -> TaskRun? {
+        agents[key]?.pendingQuestionRun ?? runs[key]
     }
 
     /// The `runs` key for `taskID` in `projectPath`: the path and full id joined
@@ -1684,11 +2090,23 @@ final class TaskRunner {
     /// basis for the running counts/snapshots/`hasRunningRun` so a discuss turn
     /// now counts as agent activity everywhere (quit guard, toolbar indicator,
     /// `isProjectBusy`). Only in-flight runs are returned.
+    ///
+    /// #129: a live `--session` process counts only while a turn is active (it
+    /// then also sits in `currentRun` / `activeDiscussRun`), so an idle held
+    /// session is never "running" for the quit guard, the toolbar or the sync
+    /// pause.
     private var liveRuns: [TaskRun] {
         var result: [TaskRun] = []
         for agent in agents.values {
             if let run = agent.currentRun, run.isRunning { result.append(run) }
-            if let discuss = agent.activeDiscussRun, discuss.isRunning { result.append(discuss) }
+            if let discuss = agent.activeDiscussRun, discuss.isRunning,
+               !result.contains(where: { $0 === discuss }) {
+                result.append(discuss)
+            }
+            if let live = agent.liveSession, live.isRunning, live.turnActive,
+               !result.contains(where: { $0 === live }) {
+                result.append(live)
+            }
         }
         return result
     }
@@ -1711,14 +2129,23 @@ final class TaskRunner {
     /// project yet). `needsInput` reflects a parked question.
     static func snapshot(of run: TaskRun) -> RunSnapshot? {
         guard run.isRunning, let path = run.runProjectPath else { return nil }
+        // #129: a discuss turn inside an action-launched session reads as
+        // discussing, not as the launch mode.
+        let mode: RunMode = PlanAgent.isDiscussionTurn(run) ? .discuss : run.mode
         return RunSnapshot(projectPath: path, taskID: run.taskID,
-                           mode: run.mode, description: run.description,
+                           mode: mode, description: run.description,
                            needsInput: run.pendingQuestion != nil)
     }
 
     /// Convenience over `runningRunCount` for the common "is anything running?"
     /// branch in the terminate hook.
     var hasRunningRuns: Bool { runningRunCount > 0 }
+
+    /// True when any plan has a live `--session` process (#129), even an idle
+    /// held one that doesn't count as running. Quitting still closes them.
+    var hasLiveSessions: Bool {
+        agents.values.contains { $0.liveSession?.isRunning ?? false }
+    }
 
     /// True when any run of any mode is currently in flight in the project at
     /// `projectPath` — including a discuss turn (#117), so `isProjectBusy` pauses
@@ -1766,10 +2193,14 @@ final class TaskRunner {
             runnerLog.notice("run ignored: agent for task \(taskID, privacy: .public) is busy")
             return
         }
+        // #129: a live held session hands off — closed, then this launch
+        // resumes its id (`heldResume`) in a fresh session process.
+        handOffLiveSession(agent)
         let effectiveResume = resume
             ?? (Self.resumesHeldSession(mode) ? agent.heldResume(forCwd: projectPath) : nil)
         let taskRun = TaskRun(taskID: taskID, mode: mode, description: description,
-                              deep: deep, keep: keep, resume: effectiveResume)
+                              deep: deep, keep: keep, resume: effectiveResume,
+                              session: Self.launchesAsSession(mode))
         guard agent.beginRunSegment(taskRun) else { return }
         launchRun(taskRun, agent: agent, projectPath: projectPath)
     }
@@ -1793,11 +2224,14 @@ final class TaskRunner {
             runnerLog.notice("review ignored: agent for task \(taskID, privacy: .public) is busy")
             return
         }
+        handOffLiveSession(agent)
         let effectiveResume = location == .kept
             ? nil
             : (resume ?? agent.heldResume(forCwd: projectPath))
+        // #129: a kept review stays a fire-and-forget process (its worktree
+        // session can never be held); every other review is a session.
         let taskRun = TaskRun(taskID: taskID, mode: .review, resume: effectiveResume,
-                              reviewLocation: location)
+                              reviewLocation: location, session: location != .kept)
         guard agent.beginRunSegment(taskRun) else { return }
         launchRun(taskRun, agent: agent, projectPath: projectPath)
     }
@@ -1825,6 +2259,15 @@ final class TaskRunner {
         case .capture, .captureElaborate, .executeYolo, .delete, .backlog, .restore, .discuss:
             return false
         }
+    }
+
+    /// Whether a `run(...)` launch of `mode` runs as a persistent `--session`
+    /// process (#129): exactly the resumable skill actions, so Stop can
+    /// interrupt them into a live held conversation. Capture modes, executeYolo
+    /// and housekeeping stay single-turn fire-and-forget processes (a kept
+    /// review is excluded in `review(...)`).
+    nonisolated static func launchesAsSession(_ mode: RunMode) -> Bool {
+        resumesHeldSession(mode)
     }
 
     /// The review session a discussion may resume, or `nil` when it can't be
@@ -1927,19 +2370,79 @@ final class TaskRunner {
         execute ? .executeYolo : (elaborate ? .captureElaborate : .capture)
     }
 
-    /// Stops the run for `taskID` in `projectPath`, if any.
+    /// Stops the run for `taskID` in `projectPath`, if any (`stopAgent`).
     func stop(taskID: String, in projectPath: String) {
-        run(for: taskID, in: projectPath)?.stop()
+        stopAgent(projectPath: projectPath, taskID: taskID)
+    }
+
+    /// Stops whatever the plan's agent is doing (the dock's Stop, #129):
+    /// - a turn of its live `--session` process is INTERRUPTED (no SIGTERM, no
+    ///   finish): the turn ends interrupted, the process idles as the held
+    ///   conversation;
+    /// - a non-session run is terminated (SIGTERM), as before;
+    /// - a non-session discuss turn is cancelled.
+    func stopAgent(projectPath: String, taskID: String) {
+        stopAgent(key: Self.runKey(projectPath: projectPath, taskID: taskID))
+    }
+
+    /// `stopAgent(projectPath:taskID:)` by run key (the active-runs sheet).
+    func stopAgent(key: String) {
+        guard let agent = agents[key] else { return }
+        if let live = sessionInUse(agent), !agent.canStartNow {
+            interruptOrStop(live)
+            return
+        }
+        if let run = agent.currentRun, run.isRunning {
+            run.stop()
+            return
+        }
+        if let discuss = agent.activeDiscussRun {
+            agent.cancelDiscussTurn()
+            discuss.onEvent = nil
+            discuss.stop()
+        }
     }
 
     /// Stops every in-flight run (the quit-confirmation path), covering EVERY
     /// agent's live run of every kind — the non-discuss `currentRun` and the
     /// live discuss turn (#117). Finished runs are left alone (their `stop()` is
     /// a no-op anyway).
-    func stopAllRunning() {
+    ///
+    /// #129: a live `--session` process (working or idle) is sent `interrupt`
+    /// + `close` so it can wind down cleanly, and is terminated only if it is
+    /// still alive after `gracePeriod`; `completion` then runs (at once when
+    /// there was no session to wait for). Non-session runs are terminated now.
+    func stopAllRunning(gracePeriod: Duration = .seconds(2),
+                        completion: (() -> Void)? = nil) {
+        var sessions: [TaskRun] = []
         for agent in agents.values {
-            agent.currentRun?.stop()
-            agent.activeDiscussRun?.stop()
+            for run in [agent.liveSession, agent.currentRun, agent.activeDiscussRun] {
+                guard let run, run.isRunning,
+                      !sessions.contains(where: { $0 === run }) else { continue }
+                if run.session {
+                    run.interrupt()
+                    run.close()
+                    sessions.append(run)
+                } else {
+                    run.stop()
+                }
+            }
+        }
+        guard !sessions.isEmpty else {
+            completion?()
+            return
+        }
+        _Concurrency.Task { @MainActor in
+            let step: Duration = .milliseconds(50)
+            var waited: Duration = .zero
+            while waited < gracePeriod, sessions.contains(where: \.isRunning) {
+                try? await _Concurrency.Task.sleep(for: step)
+                waited += step
+            }
+            for run in sessions where run.isRunning {
+                run.stop()
+            }
+            completion?()
         }
     }
 
@@ -2008,22 +2511,30 @@ final class TaskRunner {
     ///
     /// `apply` stays per-turn. Returns whether the message was accepted, so the
     /// composer only clears its text when it was.
+    ///
+    /// #129: with a live `--session` process (the one the agent is working, or
+    /// an idle held one), the message goes INTO it: delivered at once as a
+    /// `user` line (posture `discuss`, or `apply`) when it idles, or — mid-turn
+    /// — queued, the turn interrupted, and delivered from the interrupted
+    /// turn's end. No new process is spawned.
     @discardableResult
     func send(projectPath: String, taskID: String, question: String,
               apply: Bool = false, onApplied: (() -> Void)? = nil) -> Bool {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         let agent = agentOrCreate(key: Self.runKey(projectPath: projectPath, taskID: taskID))
+        let live = sessionInUse(agent)
         let disposition = PlanAgent.sendDisposition(
             state: agent.state,
             hasLiveRun: agent.currentRun?.isRunning ?? false,
             hasLiveDiscussTurn: agent.activeDiscussRun != nil,
-            hasQueuedSend: agent.queuedSend != nil)
+            hasQueuedSend: agent.queuedSend != nil,
+            hasLiveSession: live != nil,
+            sessionTurnActive: (live?.turnActive ?? false) || !agent.canStartNow)
         switch disposition {
-        case .launchNow:
-            launchDiscuss(agent: agent, projectPath: projectPath, taskID: taskID,
-                          question: trimmed, apply: apply, onApplied: onApplied)
-            return true
+        case .launchNow, .deliverToSession:
+            return launchDiscuss(agent: agent, projectPath: projectPath, taskID: taskID,
+                                 question: trimmed, apply: apply, onApplied: onApplied)
         case .interruptRunThenLaunch:
             agent.queueSend(PlanAgent.QueuedSend(question: trimmed, apply: apply,
                                                  projectPath: projectPath, taskID: taskID,
@@ -2037,6 +2548,13 @@ final class TaskRunner {
             return true
         case .refused:
             return false
+        case .interruptSessionThenDeliver:
+            guard let live else { return false }
+            agent.queueSend(PlanAgent.QueuedSend(question: trimmed, apply: apply,
+                                                 projectPath: projectPath, taskID: taskID,
+                                                 onApplied: onApplied))
+            interruptOrStop(live)
+            return true
         }
     }
 
@@ -2103,15 +2621,28 @@ final class TaskRunner {
     /// the caller can reconcile the store with any edits the agent wrote. A plain
     /// read-only turn (`apply: false`) never touches `onApplied` — its finish is
     /// reload-free, exactly as before.
+    ///
+    /// #129: a per-plan turn is delivered INTO the plan's idle live session
+    /// (`deliverToSession`) when there is one; otherwise it launches as a new
+    /// `--session` process that stays alive after the turn. A whole-project
+    /// discuss (empty `taskID`) stays a single-turn process. Returns whether the
+    /// turn was accepted.
+    @discardableResult
     private func launchDiscuss(agent: PlanAgent, projectPath: String,
                                taskID: String, question: String,
                                apply: Bool = false,
-                               onApplied: (() -> Void)? = nil) {
+                               onApplied: (() -> Void)? = nil) -> Bool {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return false }
         // The single gate: a discuss turn is refused while the agent is working
         // an execute/elaborate/review/complete run OR another discuss turn (#117).
-        guard agent.canStartNow else { return }
+        guard agent.canStartNow else { return false }
+
+        let session = !taskID.isEmpty
+        if session, let live = idleLiveSession(agent) {
+            return deliverToSession(live, agent: agent, question: trimmed, apply: apply,
+                                    onApplied: onApplied)
+        }
 
         let thread = agent.thread
         // #118: the composer always continues from the plan's single agent
@@ -2125,20 +2656,32 @@ final class TaskRunner {
         // into the agent's transcript and enters `working(.discuss)`. Its own
         // return value (the thread's session) is ignored — lineage decides resume.
         _ = agent.beginDiscussTurn(question: trimmed, apply: apply)
-        guard thread.turns.last != nil else { return }
+        guard thread.turns.last != nil else { return false }
         // A discussion continued from a segment whose session can't be resumed
         // here carries that segment's summary as context on its first fresh turn.
         let outgoing = DiscussionThread.question(trimmed, withContext: freshContext?.summary,
                                                  from: freshContext?.source ?? .review)
         let taskRun = TaskRun(taskID: taskID, mode: .discuss, description: outgoing,
-                              resume: resume, apply: apply)
+                              resume: resume, apply: apply, session: session)
         thread.activeRun = taskRun
-        taskRun.onEvent = { [weak agent, weak taskRun] event in
-            guard let agent, let taskRun, agent.thread.activeRun === taskRun else { return }
-            agent.applyDiscussEvent(event)
+        if session {
+            wireSession(taskRun, agent: agent, projectPath: projectPath)
+            if apply, let onApplied {
+                sessionApplied[ObjectIdentifier(taskRun)] = onApplied
+            }
+        } else {
+            taskRun.onEvent = { [weak agent, weak taskRun] event in
+                guard let agent, let taskRun, agent.thread.activeRun === taskRun else { return }
+                agent.applyDiscussEvent(event)
+            }
         }
-        let onFinish: () -> Void = { [weak agent, weak taskRun] in
-            guard let agent, let taskRun, agent.thread.activeRun === taskRun else { return }
+        let onFinish: () -> Void = { [weak self, weak agent, weak taskRun] in
+            guard let agent, let taskRun else { return }
+            if taskRun.session {
+                self?.sessionProcessEnded(taskRun, agent: agent, projectPath: projectPath)
+                return
+            }
+            guard agent.thread.activeRun === taskRun else { return }
             let error = taskRun.error
             // Record lineage against the directory this turn actually ran in
             // (#118), so the next composer resumes/reframes from THIS cwd.
@@ -2152,32 +2695,72 @@ final class TaskRunner {
         #if DEBUG
         if let launcher = discussLauncherForTesting {
             launcher(taskRun, projectPath, onFinish)
-            return
+            return true
         }
         #endif
         taskRun.start(projectPath: projectPath, onFinish: onFinish)
+        return true
+    }
+
+    /// Delivers a discuss/apply turn into the plan's idle live session (#129):
+    /// the turn begins on the thread (gate `working(.discuss)`), the session
+    /// run becomes the thread's `activeRun` so its events fold into that turn,
+    /// and the text is written as a `user` line. No process is spawned.
+    private func deliverToSession(_ live: TaskRun, agent: PlanAgent, question: String,
+                                  apply: Bool, onApplied: (() -> Void)?) -> Bool {
+        _ = agent.beginDiscussTurn(question: question, apply: apply)
+        guard agent.thread.turns.last?.isPending == true else { return false }
+        agent.thread.activeRun = live
+        sessionApplied[ObjectIdentifier(live)] = apply ? onApplied : nil
+        live.send(text: question, posture: apply ? .apply : .discuss)
+        return true
     }
 
     /// Starts a fresh conversation for `taskID` in `projectPath`, terminating
     /// any in-flight turn. Its late events and finish are ignored. Clears the
     /// agent's transcript/lineage only when it is idle (a reset mid-turn first
     /// stops that turn, returning the agent to idle via the thread reset).
+    ///
+    /// #129: a live session that is NOT the held conversation is closed too, so
+    /// the next message starts a fresh context; the held one is kept (New
+    /// conversation keeps the hold, and the next turn would resume it anyway).
     func resetDiscussion(projectPath: String, taskID: String) {
         guard let agent = agent(for: taskID, in: projectPath) else { return }
         let inFlight = agent.thread.activeRun
         agent.thread.reset()
         agent.transcriptReset()
-        inFlight?.onEvent = nil
-        inFlight?.stop()
+        if let live = agent.liveSession,
+           !Self.isHeldSession(live, hold: agent.hold) || inFlight === live {
+            agent.dropLiveSession()
+            retireSession(live)
+        }
+        guard let inFlight, !inFlight.session else { return }
+        inFlight.onEvent = nil
+        inFlight.stop()
+    }
+
+    /// Whether `run` is the process of the held conversation `hold` (its
+    /// session, or the one it resumed).
+    private static func isHeldSession(_ run: TaskRun, hold: PlanAgent.SessionHold?) -> Bool {
+        guard let hold else { return false }
+        return run.sessionID == hold.id || run.resume == hold.id
     }
 
     /// "Close conversation" (#128) for `taskID` in `projectPath`: a full,
     /// idle-only reset of the plan's agent — transcript, thread, lineage AND the
     /// held session — so the next action starts clean. Returns whether it ran
     /// (false when there is no agent or it is busy).
+    ///
+    /// #129: the plan's live session process is closed (`close` on stdin) and
+    /// forgotten, so the conversation really ends.
     @discardableResult
     func closeConversation(projectPath: String, taskID: String) -> Bool {
-        agent(for: taskID, in: projectPath)?.closeConversation() ?? false
+        guard let agent = agent(for: taskID, in: projectPath),
+              agent.closeConversation() else { return false }
+        if let live = agent.dropLiveSession() {
+            retireSession(live)
+        }
+        return true
     }
 
     /// Ends the whole-project conversation for `projectPath` (#110): stops any
@@ -2190,9 +2773,16 @@ final class TaskRunner {
     /// Stops the in-flight turn of the discussion for `taskID` in `projectPath`,
     /// marking it cancelled while keeping the conversation and its session.
     /// The stopped run's late events and finish are ignored.
+    ///
+    /// #129: a turn running inside the live session is interrupted instead;
+    /// its turn end marks it cancelled and the process idles.
     func cancelDiscussionTurn(projectPath: String, taskID: String) {
         guard let agent = agent(for: taskID, in: projectPath) else { return }
         let inFlight = agent.thread.activeRun
+        if let inFlight, inFlight.session, inFlight.isRunning {
+            interruptOrStop(inFlight)
+            return
+        }
         agent.cancelDiscussTurn()
         inFlight?.onEvent = nil
         inFlight?.stop()

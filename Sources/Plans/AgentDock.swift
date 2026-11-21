@@ -26,6 +26,13 @@ import AppKit
 ///   skill chips + Close conversation when idle and held; New conversation when
 ///   idle with a conversation to clear.
 ///
+/// #129 (live sessions): resumable actions and plan discuss turns run as a
+/// persistent `--session` process. Stop interrupts its turn (the process stays
+/// as the held conversation), messages and Continue go into it over stdin, a
+/// discuss turn can park on `AskUserQuestion` (the question form resolves its
+/// run through `PlanAgent.pendingQuestionRun`), and Close conversation closes
+/// the process.
+///
 /// No measured sizes (#096): the dock fills whatever height its
 /// `ResizableAgentDock` container gives it, and the question card uses
 /// `ViewThatFits`. Nothing here measures its own size.
@@ -436,14 +443,15 @@ struct AgentDock: View {
     private var rowProjectPath: String { row?.projectPath ?? captureRun?.runProjectPath ?? "" }
     private var rowTaskID: String { row?.task.id ?? captureRun?.taskID ?? "" }
 
-    /// Stops whatever the agent is doing: the live run segment, or a live discuss
-    /// turn, whichever is in flight.
+    /// Whether the plan has a live `--session` process (#129), working or idle
+    /// as the held conversation.
+    private var hasLiveSession: Bool { agent?.liveSession?.isRunning ?? false }
+
+    /// Stops whatever the agent is doing (`TaskRunner.stopAgent`): a turn of the
+    /// live session is interrupted (the process stays, held); a non-session run
+    /// is terminated; a non-session discuss turn is cancelled.
     private func stopAgent() {
-        if let run = runner.run(for: rowTaskID, in: rowProjectPath), run.isRunning {
-            run.stop()
-        } else {
-            runner.cancelDiscussionTurn(projectPath: rowProjectPath, taskID: rowTaskID)
-        }
+        runner.stopAgent(projectPath: rowProjectPath, taskID: rowTaskID)
     }
 
     // MARK: - Transcript
@@ -530,7 +538,10 @@ struct AgentDock: View {
                     Text(PlanDetailView.progressDrawerTitle(mode: run.mode, taskID: runTaskID(run)))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
-                    if run.isRunning {
+                    // #129: a live session's process outlives its turns; its log
+                    // spins only while it is the agent's working run, not while
+                    // it idles as the held conversation or runs a discuss turn.
+                    if run.isRunning, !run.session || agent?.currentRun === run {
                         ProgressView().controlSize(.small)
                     }
                     Spacer(minLength: 8)
@@ -607,7 +618,9 @@ struct AgentDock: View {
             Divider()
             composer
         case let .question(withComposer):
-            if let run = runner.run(for: rowTaskID, in: rowProjectPath),
+            // #129: the parked run may be the action run, the live session, or
+            // a discuss turn — the agent resolves whichever is waiting.
+            if let run = agent?.pendingQuestionRun ?? runner.run(for: rowTaskID, in: rowProjectPath),
                let pending = run.pendingQuestion {
                 Divider()
                 ViewThatFits(in: .vertical) {
@@ -640,7 +653,7 @@ struct AgentDock: View {
 
     private func questionForm(run: TaskRun, pending: TaskRun.PendingReviewQuestion) -> some View {
         ParkedQuestionForm(pending: pending) { answers in
-            run.answer(toolUseId: pending.toolUseId, answers: answers)
+            runner.answer(run, toolUseId: pending.toolUseId, answers: answers)
         }
         .id(pending.toolUseId)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -741,14 +754,14 @@ struct AgentDock: View {
             Button(role: .destructive) { stopAgent() } label: { label }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .help("Stop the agent")
+                .help(Self.buttonHelp(button, hasLiveSession: hasLiveSession))
         case .closeConversation:
             Button {
                 runner.closeConversation(projectPath: rowProjectPath, taskID: rowTaskID)
             } label: { label }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .help("End the interrupted run's conversation — the next action starts clean")
+                .help(Self.buttonHelp(button, hasLiveSession: hasLiveSession))
         case .newConversation:
             Button {
                 runner.resetDiscussion(projectPath: rowProjectPath, taskID: rowTaskID)
@@ -757,15 +770,22 @@ struct AgentDock: View {
                 .controlSize(.small)
                 .help("Clear the conversation with this plan's agent")
         case .continueRun:
-            Button { routeAction(button) } label: { label }
+            Button {
+                // #129: carry on inside the live held session when there is
+                // one; otherwise open the action's modal, which relaunches with
+                // `--resume` of the held session.
+                if !runner.continueHeld(projectPath: rowProjectPath, taskID: rowTaskID) {
+                    routeAction(button)
+                }
+            } label: { label }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .help(Self.buttonHelp(button))
+                .help(Self.buttonHelp(button, hasLiveSession: hasLiveSession))
         case .elaborate, .execute, .review, .complete:
             Button { routeAction(button) } label: { label }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .help(Self.buttonHelp(button))
+                .help(Self.buttonHelp(button, hasLiveSession: hasLiveSession))
         }
     }
 
@@ -774,11 +794,26 @@ struct AgentDock: View {
         onAction?(route)
     }
 
-    private static func buttonHelp(_ button: ConversationButton) -> String {
+    /// The tooltip for `button`. Pure so it is testable. With a live session
+    /// (#129) Stop interrupts rather than kills, Continue carries on in that
+    /// process, and Close conversation also ends it.
+    static func buttonHelp(_ button: ConversationButton, hasLiveSession: Bool) -> String {
         switch button {
+        case .stop:
+            return hasLiveSession
+                ? "Interrupt the agent — the conversation stays open"
+                : "Stop the agent"
         case let .continueRun(mode):
-            return "Carry on the interrupted \(mode.actionName) run in the same conversation"
-        default:
+            return hasLiveSession
+                ? "Carry on the interrupted \(mode.actionName) run in its live session"
+                : "Carry on the interrupted \(mode.actionName) run in the same conversation"
+        case .closeConversation:
+            return hasLiveSession
+                ? "End the held conversation and close its agent — the next action starts clean"
+                : "End the interrupted run's conversation — the next action starts clean"
+        case .newConversation:
+            return "Clear the conversation with this plan's agent"
+        case .elaborate, .execute, .review, .complete:
             return "Run \(button.title.replacingOccurrences(of: "…", with: "")) in the held conversation"
         }
     }

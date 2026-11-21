@@ -1959,7 +1959,8 @@ struct RunLogContents: View {
             // Rendered out-of-band as the summary row / error banner; a reply's
             // text has already streamed in as `text` chunks.
             EmptyView()
-        case .session:
+        case .session, .turn:
+            // #129: a session turn boundary is state, not a log line.
             EmptyView()
         case .captured:
             // Task #100: an internal reconciliation signal (the launcher's real

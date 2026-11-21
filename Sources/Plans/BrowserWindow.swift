@@ -150,7 +150,9 @@ struct BrowserWindow: View {
             // `ProjectCard`). `.sheet(item:)` so a fresh request id re-presents
             // even for the same project path.
             .sheet(item: $answeringRun) { item in
-                ParkedQuestionSheet(item: item, run: runner.runs[item.id]) {
+                // #129: the parked run may be a discuss turn in the plan's live
+                // session, not only its current run.
+                ParkedQuestionSheet(item: item, run: runner.questionRun(forKey: item.id)) {
                     answeringRun = nil
                 }
             }
@@ -839,6 +841,8 @@ private struct ParkedQuestionSheet: View {
     let run: TaskRun?
     let onClose: () -> Void
 
+    @Environment(TaskRunner.self) private var runner
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
@@ -852,7 +856,7 @@ private struct ParkedQuestionSheet: View {
             if let run, let pending = run.pendingQuestion {
                 ScrollView {
                     ParkedQuestionForm(pending: pending) { answers in
-                        run.answer(toolUseId: pending.toolUseId, answers: answers)
+                        runner.answer(run, toolUseId: pending.toolUseId, answers: answers)
                         onClose()
                     }
                     .id(pending.toolUseId)
@@ -863,8 +867,10 @@ private struct ParkedQuestionSheet: View {
             }
             HStack {
                 if let run, run.isRunning {
+                    // #129: a live session's turn is interrupted (it stays as
+                    // the held conversation); any other run is terminated.
                     Button("Stop Run", role: .destructive) {
-                        run.stop()
+                        runner.stopAgent(key: item.id)
                         onClose()
                     }
                 }

@@ -86,11 +86,13 @@ swift test               # run the XCTest suite
   via `AgentTurnView`, finished-review follow-ups), and a footer chosen by the
   pure `AgentDock.dockFooterMode(state:canDiscuss:)`. The composer is ALWAYS
   present when the plan can be discussed — idle, working, and parked (with the
-  `ParkedQuestionForm` above it). There is no "Stop to interrupt" band: sending
-  while the agent works goes through `TaskRunner.send`, which (per the pure
-  `PlanAgent.sendDisposition`) stops a live run and launches the discuss turn
-  from that run's finish path (the message waits as `PlanAgent.queuedSend`), or
-  cancels a live discuss turn and sends the new one in the same thread. Every
+  `ParkedQuestionForm` above it, resolved through `PlanAgent.pendingQuestionRun`
+  so a discuss turn's question shows too). There is no "Stop to interrupt" band:
+  sending while the agent works goes through `TaskRunner.send`, which (per the
+  pure `PlanAgent.sendDisposition`) writes the message into the plan's live
+  session (see below), interrupting its turn first and delivering from that
+  turn's end (the message waits as `PlanAgent.queuedSend`); a non-session run
+  is still stopped and the discuss turn launched from its finish path. Every
   conversation control sits in ONE row directly above the field
   (`AgentDock.conversationButtons`): Stop while working/parked; Continue + skill
   chips + Close conversation while held; New conversation when idle with a
@@ -100,22 +102,38 @@ swift test               # run the XCTest suite
   Dismiss for an errored capture. Live spinners and the toolbar's active-runs
   indicator all "select the plan (or capture) and focus the dock" rather than
   opening per-row popovers.
-- **Held conversation (#128).** Actions are clean-context by default. A plan's
-  `PlanAgent.hold` (`SessionHold`) is set only when a run is user-stopped or
-  abandoned while parked on a question, and only if its cwd is the project root.
-  The pure `PlanAgent.nextHold` decides this. While held, Execute / Elaborate /
-  re-elaborate / Review / Complete launches and discuss turns pass
-  `--resume <held session>`. A kept review and capture modes always start fresh.
-  The hold clears when an action launched from it finishes cleanly, or on
-  `closeConversation()`. New conversation (`resetDiscussion`) keeps it. Sending a
-  message while a run is live interrupts it, so the stop sets the hold and the
-  queued discuss turn resumes it (no session id ⇒ no hold ⇒ the ordinary
-  `discussResume`). The status pill shows "Interrupted · conversation held";
-  the row above the composer offers Continue plus Elaborate / Execute / Review /
-  Complete chips and Close conversation (`AgentDock.conversationButtons`, chips
-  routed by `PlanDetailView.openDockAction` to the existing modals). The hold is in memory
-  only. Never persist session ids into `.plans/` (public). Phase 2, a persistent
-  streaming-input runner with `query.interrupt()`, is #129.
+- **Held conversation (#128, live since #129).** Actions are clean-context by
+  default. Resumable actions (execute, elaborate, re-elaborate, review except a
+  kept one, complete) and per-plan discuss turns run as a persistent
+  `run-task.js --session` process. Its stdin takes control lines
+  (`TaskRun.send` / `interrupt` / `close` / `answer`: `user{text,posture}`
+  with posture `discuss` | `apply` | `action`, `interrupt`, `answer`, `close`;
+  EOF = close) and its stdout adds `turn{state:running|idle}` and
+  `done.interrupted`. Only a cleanly finished `action` turn exits the process,
+  so a finished action still closes its session. Stop (`TaskRunner.stopAgent`)
+  INTERRUPTS the session's turn — no SIGTERM — and the process stays alive and
+  idle as the plan's `PlanAgent.liveSession`, with `PlanAgent.hold`
+  (`SessionHold`) set by the pure `holdAfterSessionTurn` (cwd must be the
+  project root). While a turn runs the session sits in `currentRun` (action) or
+  `thread.activeRun` (discuss/apply, rendered as a `DiscussionThread` turn and
+  kept out of the run log); between turns it is in neither, so an idle held
+  session never counts as running (quit guard, toolbar, sync pause). Messages
+  go INTO the live session (posture `discuss`, or `apply` via the apply
+  toggle), and a discuss turn can park on `AskUserQuestion`. Continue
+  (`TaskRunner.continueHeld`) sends `TaskRunner.continueText` as an `action`
+  turn into the session when it was launched in the held mode; otherwise it
+  opens the action's modal. The Elaborate / Execute / Review / Complete chips
+  (routed by `PlanDetailView.openDockAction` to the existing modals) hand off:
+  `close` the live session, then launch a fresh `--session --resume <held id>`
+  process (cwd, system prompt and allowlist are fixed per process). Close
+  conversation clears the hold and closes the process; New conversation
+  (`resetDiscussion`) keeps the hold and closes a live session that isn't the
+  held one. Quit / `stopAllRunning` send `interrupt` + `close` and SIGTERM only
+  after a grace period. Non-session runs (kept review, capture modes,
+  executeYolo, housekeeping, whole-project discuss) are unchanged: Stop is
+  SIGTERM, and a stopped run's hold comes from the pure `PlanAgent.nextHold`.
+  The status pill shows "Interrupted · conversation held". The hold is in
+  memory only. Never persist session ids into `.plans/` (public).
 - **Glyph/label vocabulary** for statuses and types is centralized in
   `TaskStatus+Glance.swift` and `TaskType+Glyph.swift` — change it there, not
   inline in views.

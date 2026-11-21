@@ -25,7 +25,9 @@ struct DiscussionTurn: Identifiable, Equatable {
 /// Owned by `TaskRunner` (keyed per project + task), not by the detail view, so
 /// a turn's reply still lands when the user switches plans mid-turn. Each turn
 /// is one `.discuss` `TaskRun`; continuity across turns comes from resuming the
-/// Agent SDK session captured in `sessionID`.
+/// Agent SDK session captured in `sessionID`. Since #129 a per-plan turn may
+/// instead run inside the plan's live `--session` process (`activeRun` is then
+/// that session run for the duration of the turn).
 @MainActor
 @Observable
 final class DiscussionThread {
@@ -111,7 +113,7 @@ final class DiscussionThread {
             sessionID = id
         case let .error(message):
             setError(message, at: index)
-        case let .done(_, _, stopReason):
+        case let .done(_, _, stopReason, _):
             turns[index].isPending = false
             if turns[index].reply == nil,
                let stopReason,
@@ -119,9 +121,13 @@ final class DiscussionThread {
                 setError("The agent hit its budget or turn cap before answering. Try a narrower question.",
                          at: index)
             }
-        case .text, .denied, .captured, .question:
-            // `.question` (#083) is a review-only event; a discussion never
-            // produces one, so it is ignored here (present only to compile).
+        case .question:
+            // #129: a session discuss turn can park on an `AskUserQuestion`.
+            // The owning `PlanAgent` moves to `needsInput` and the dock renders
+            // the form from the run; the turn only shows that it is waiting.
+            turns[index].activity = Self.waitingForAnswerActivity
+        case .text, .denied, .captured, .turn:
+            // `.turn` boundaries are run state, not turn data.
             break
         }
     }
@@ -148,6 +154,20 @@ final class DiscussionThread {
         turns[index].isCancelled = true
         turns[index].activity = nil
         activeRun = nil
+    }
+
+    /// The activity line a pending turn shows while parked on a question.
+    nonisolated static let waitingForAnswerActivity = "Waiting for your answer…"
+
+    /// Marks the last turn cancelled because its session turn was interrupted
+    /// (#129). Unlike `cancelPendingTurn` it applies even after the turn's
+    /// `done` already cleared `isPending`, and it leaves `activeRun` and the
+    /// session alone: the live session process carries on.
+    func markLastTurnInterrupted() {
+        guard let index = turns.indices.last, turns[index].reply == nil else { return }
+        turns[index].isPending = false
+        turns[index].isCancelled = true
+        turns[index].activity = nil
     }
 
     /// Clears the conversation so the next question starts a fresh session.
