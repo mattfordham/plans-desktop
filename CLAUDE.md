@@ -91,6 +91,20 @@ swift test               # run the XCTest suite
   Dismiss for an errored capture. Live spinners and the toolbar's active-runs
   indicator all "select the plan (or capture) and focus the dock" rather than
   opening per-row popovers.
+- **Held conversation (#128).** Actions are clean-context by default. A plan's
+  `PlanAgent.hold` (`SessionHold`) is set only when a run is user-stopped or
+  abandoned while parked on a question, and only if its cwd is the project root.
+  The pure `PlanAgent.nextHold` decides this. While held, Execute / Elaborate /
+  re-elaborate / Review / Complete launches and discuss turns pass
+  `--resume <held session>`. A kept review and capture modes always start fresh.
+  The hold clears when an action launched from it finishes cleanly, or on
+  `closeConversation()`. New conversation (`reset()`) keeps it. The dock shows
+  "Interrupted · conversation held". Close conversation replaces New
+  conversation, and the composer offers Continue plus Elaborate / Execute /
+  Review / Complete chips (`AgentDock.composerAffordances`, routed by
+  `PlanDetailView.openDockAction` to the existing modals). The hold is in memory
+  only. Never persist session ids into `.plans/` (public). Phase 2, a persistent
+  streaming-input runner with `query.interrupt()`, is #129.
 - **Glyph/label vocabulary** for statuses and types is centralized in
   `TaskStatus+Glance.swift` and `TaskType+Glyph.swift` — change it there, not
   inline in views.
