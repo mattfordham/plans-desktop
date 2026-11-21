@@ -281,4 +281,172 @@ final class PlanAgentTests: XCTestCase {
         agent.completeRunSegment(run)
         XCTAssertEqual(agent.state, .idle)
     }
+
+    // MARK: - #128: session hold (interrupt-and-discuss)
+
+    private func ended(_ mode: RunMode = .execute, session: String? = "s-run",
+                       cwd: String? = "/proj", stopped: Bool = false,
+                       parked: Bool = false, failed: Bool = false,
+                       resumedFrom: String? = nil,
+                       summary: String? = "partial") -> PlanAgent.EndedRun {
+        PlanAgent.EndedRun(mode: mode, sessionID: session, cwd: cwd,
+                           wasStopped: stopped, endedWhileParked: parked,
+                           failed: failed, resumedFrom: resumedFrom, summary: summary)
+    }
+
+    private let held = PlanAgent.SessionHold(id: "s-held", cwd: "/proj",
+                                             mode: .execute, summary: "earlier")
+
+    func testStoppedRunInProjectRootSetsHold() {
+        let next = PlanAgent.nextHold(current: nil, endedRun: ended(stopped: true),
+                                      projectRoot: "/proj")
+        XCTAssertEqual(next, PlanAgent.SessionHold(id: "s-run", cwd: "/proj",
+                                                   mode: .execute, summary: "partial"))
+    }
+
+    func testRunAbandonedWhileParkedSetsHold() {
+        let next = PlanAgent.nextHold(current: nil,
+                                      endedRun: ended(.complete, parked: true),
+                                      projectRoot: "/proj")
+        XCTAssertEqual(next?.id, "s-run")
+        XCTAssertEqual(next?.mode, .complete)
+    }
+
+    func testStoppedRunWithoutSessionDoesNotSetHold() {
+        XCTAssertNil(PlanAgent.nextHold(current: nil, endedRun: ended(session: nil, stopped: true),
+                                        projectRoot: "/proj"))
+        XCTAssertNil(PlanAgent.nextHold(current: nil, endedRun: ended(session: "", stopped: true),
+                                        projectRoot: "/proj"))
+    }
+
+    func testStoppedRunInAnotherDirectoryDoesNotSetHold() {
+        XCTAssertNil(PlanAgent.nextHold(current: nil,
+                                        endedRun: ended(cwd: "/elsewhere", stopped: true),
+                                        projectRoot: "/proj"))
+    }
+
+    /// A kept review runs in the kept worktree (cwd unknown to the root), so a
+    /// stop never sets — and never disturbs — the hold.
+    func testKeptReviewNeverSetsHoldAndLeavesItIntact() {
+        let kept = ended(.review, cwd: nil, stopped: true)
+        XCTAssertNil(PlanAgent.nextHold(current: nil, endedRun: kept, projectRoot: "/proj"))
+        XCTAssertEqual(PlanAgent.nextHold(current: held, endedRun: kept, projectRoot: "/proj"), held)
+        let keptClean = ended(.review, cwd: nil)
+        XCTAssertEqual(PlanAgent.nextHold(current: held, endedRun: keptClean, projectRoot: "/proj"), held)
+    }
+
+    func testCleanFinishLaunchedFromHoldClearsIt() {
+        XCTAssertNil(PlanAgent.nextHold(current: held,
+                                        endedRun: ended(resumedFrom: "s-held"),
+                                        projectRoot: "/proj"))
+    }
+
+    func testFailedRunKeepsHold() {
+        XCTAssertEqual(PlanAgent.nextHold(current: held,
+                                          endedRun: ended(failed: true, resumedFrom: "s-held"),
+                                          projectRoot: "/proj"), held)
+    }
+
+    /// Stopping a run launched from the hold keeps a hold — re-pointed at the
+    /// latest session/mode so the next Continue resumes the newest context.
+    func testStoppedAgainKeepsHoldOnLatestSession() {
+        let next = PlanAgent.nextHold(current: held,
+                                      endedRun: ended(.elaborate, session: "s-held",
+                                                      stopped: true, resumedFrom: "s-held"),
+                                      projectRoot: "/proj")
+        XCTAssertEqual(next?.id, "s-held")
+        XCTAssertEqual(next?.mode, .elaborate)
+    }
+
+    func testStoppedAgainBeforeSessionReportedKeepsHold() {
+        XCTAssertEqual(PlanAgent.nextHold(current: held,
+                                          endedRun: ended(session: nil, stopped: true,
+                                                          resumedFrom: "s-held"),
+                                          projectRoot: "/proj"), held)
+    }
+
+    func testCleanRunWithoutHoldLeavesNil() {
+        XCTAssertNil(PlanAgent.nextHold(current: nil, endedRun: ended(), projectRoot: "/proj"))
+    }
+
+    /// A clean run that was NOT launched from the hold (a fresh run) leaves it.
+    func testCleanRunNotFromHoldLeavesHold() {
+        XCTAssertEqual(PlanAgent.nextHold(current: held, endedRun: ended(), projectRoot: "/proj"), held)
+    }
+
+    func testCaptureAndDiscussModesNeverSetHold() {
+        for mode in [RunMode.capture, .captureElaborate, .executeYolo, .discuss] {
+            XCTAssertNil(PlanAgent.nextHold(current: nil, endedRun: ended(mode, stopped: true),
+                                            projectRoot: "/proj"), "\(mode)")
+        }
+    }
+
+    /// The live wiring: a stopped run completing its segment sets the agent's
+    /// hold; discuss turns keep it.
+    func testCompleteRunSegmentMaintainsHoldAndDiscussKeepsIt() {
+        let agent = PlanAgent()
+        let run = TaskRun(taskID: "7", mode: .execute)
+        _ = agent.beginRunSegment(run)
+        run.markRunningForTesting(projectPath: "/proj")
+        run.ingestForTesting(#"{"kind":"session","sessionId":"s-live"}"# + "\n")
+        run.stop()
+        agent.completeRunSegment(run, projectRoot: "/proj")
+        XCTAssertEqual(agent.hold?.id, "s-live")
+        XCTAssertEqual(agent.hold?.mode, .execute)
+
+        _ = agent.beginDiscussTurn(question: "why?", apply: false)
+        agent.applyDiscussEvent(.reply(text: "because", sessionID: "s-live"))
+        agent.completeDiscussTurn(error: nil, cwd: "/proj")
+        XCTAssertEqual(agent.hold?.id, "s-live", "discuss turns keep the hold")
+    }
+
+    func testCleanRunSegmentDoesNotSetHold() {
+        let agent = PlanAgent()
+        let run = TaskRun(taskID: "7", mode: .execute)
+        _ = agent.beginRunSegment(run)
+        run.markRunningForTesting(projectPath: "/proj")
+        run.ingestForTesting(#"{"kind":"session","sessionId":"s-live"}"# + "\n")
+        run.processExitedForTesting(status: 0)
+        run.streamClosedForTesting()
+        agent.completeRunSegment(run, projectRoot: "/proj")
+        XCTAssertNil(agent.hold)
+        XCTAssertEqual(agent.lastSession?.id, "s-live", "#118 lineage unchanged")
+    }
+
+    func testCloseConversationClearsEverythingIncludingHold() {
+        let agent = PlanAgent()
+        agent.setHoldForTesting(held)
+        _ = agent.beginDiscussTurn(question: "q", apply: false)
+        agent.applyDiscussEvent(.reply(text: "a", sessionID: "s-held"))
+        agent.completeDiscussTurn(error: nil, cwd: "/proj")
+        XCTAssertTrue(agent.closeConversation())
+        XCTAssertNil(agent.hold)
+        XCTAssertNil(agent.lastSession)
+        XCTAssertTrue(agent.transcript.isEmpty)
+        XCTAssertTrue(agent.thread.turns.isEmpty)
+    }
+
+    func testCloseConversationRefusedWhileWorking() {
+        let agent = PlanAgent()
+        agent.setHoldForTesting(held)
+        agent.enterWorkingForTesting(.discuss)
+        XCTAssertFalse(agent.closeConversation())
+        XCTAssertEqual(agent.hold, held)
+    }
+
+    /// "New conversation" (`reset`) is not Close conversation: the hold survives.
+    func testResetKeepsHold() {
+        let agent = PlanAgent()
+        agent.setHoldForTesting(held)
+        XCTAssertTrue(agent.reset())
+        XCTAssertEqual(agent.hold, held)
+    }
+
+    func testHeldResumeOnlyInSameDirectory() {
+        let agent = PlanAgent()
+        XCTAssertNil(agent.heldResume(forCwd: "/proj"))
+        agent.setHoldForTesting(held)
+        XCTAssertEqual(agent.heldResume(forCwd: "/proj"), "s-held")
+        XCTAssertNil(agent.heldResume(forCwd: "/other"))
+    }
 }

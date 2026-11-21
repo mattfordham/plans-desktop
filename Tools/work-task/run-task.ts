@@ -169,10 +169,13 @@ interface Args {
    */
   keep?: boolean;
   /**
-   * Optional, `discuss` only. An Agent SDK session id from a previous turn's
+   * Optional, any mode (#128). An Agent SDK session id from a previous run's
    * `session`/`reply` line; when present the run resumes that session so the
-   * agent keeps the conversation's context, and the follow-up prompt is used
-   * instead of the first-turn `/plan-discuss` prompt.
+   * agent keeps the conversation's context. For discuss the follow-up prompt is
+   * used instead of the first-turn `/plan-discuss` prompt; for execute /
+   * elaborate / reElaborate* the prompt gains a one-line continuation lead
+   * (`RESUMED_LEAD`); review / complete keep their bare slash command and carry
+   * the continuation framing in `systemPrompt`.
    */
   resume?: string;
   /**
@@ -275,12 +278,9 @@ export function parseArgs(argv: string[]): Args | null {
     return null;
   }
 
-  // Session resume only makes sense for the conversational discuss mode; every
-  // other mode is a one-shot lifecycle action, so reject it rather than
-  // silently ignoring it.
-  if (resume !== undefined && mode !== "discuss") {
-    return null;
-  }
+  // #128: `--resume` is accepted for EVERY mode — a held (interrupted)
+  // session may be continued by any action. The app only sends it while a plan
+  // is held, so a fresh fire-and-forget launch is unchanged.
 
   if (
     mode === "capture" ||
@@ -292,7 +292,7 @@ export function parseArgs(argv: string[]): Args | null {
     if (!description) {
       return null;
     }
-    return { projectRoot, mode, description, deep, keep };
+    return { projectRoot, mode, description, deep, keep, resume };
   }
 
   if (mode === "reElaborate") {
@@ -324,7 +324,7 @@ export function parseArgs(argv: string[]): Args | null {
     if (!taskId || !reviewLocation) {
       return null;
     }
-    return { projectRoot, taskId, mode, reviewLocation };
+    return { projectRoot, taskId, mode, reviewLocation, resume };
   }
 
   if (mode === "complete") {
@@ -333,7 +333,7 @@ export function parseArgs(argv: string[]): Args | null {
     if (!taskId) {
       return null;
     }
-    return { projectRoot, taskId, mode };
+    return { projectRoot, taskId, mode, resume };
   }
 
   // execute / elaborate / reElaborateReview / delete / backlog / restore operate
@@ -354,9 +354,9 @@ export function parseArgs(argv: string[]): Args | null {
     mode === "execute" ||
     mode === "reElaborateReview"
   ) {
-    return { projectRoot, taskId, mode, description, deep, keep };
+    return { projectRoot, taskId, mode, description, deep, keep, resume };
   }
-  return { projectRoot, taskId, mode, deep, keep };
+  return { projectRoot, taskId, mode, deep, keep, resume };
 }
 
 /**
@@ -1167,7 +1167,60 @@ function readTaskWorktreePath(
   return undefined;
 }
 
+/**
+ * The one-line lead (#128) prefixed to a RESUMED execute / elaborate /
+ * reElaborate* prompt, so the agent reads the usual hand-off as the next step
+ * of the conversation it is continuing rather than a fresh task.
+ */
+export const RESUMED_LEAD = "You are continuing the conversation above — now run:";
+
+/** Modes whose resumed prompt gains `RESUMED_LEAD` (#128). */
+const LEAD_ON_RESUME_MODES: ReadonlySet<Mode> = new Set<Mode>([
+  "execute",
+  "elaborate",
+  "reElaborate",
+  "reElaborateReview",
+]);
+
 export function buildPrompt(args: Args): string {
+  const prompt = buildBasePrompt(args);
+  if (args.resume && LEAD_ON_RESUME_MODES.has(args.mode)) {
+    return `${RESUMED_LEAD}\n\n${prompt}`;
+  }
+  return prompt;
+}
+
+/**
+ * The continuation framing (#128) appended to a RESUMED review / complete run's
+ * system prompt. Their user prompt must stay a bare slash command (trailing
+ * prose becomes skill `$ARGUMENTS`), so the framing lives here instead.
+ */
+const RESUMED_SYSTEM_FRAMING = [
+  "",
+  "You are continuing the conversation above: the user interrupted an earlier",
+  "run of this plan and may have discussed it with you since. Carry that",
+  "context into this skill run.",
+].join("\n");
+
+/**
+ * The `systemPrompt` for a run, or `undefined` for modes that use the default.
+ * Only the interactive review / complete modes carry one; when resumed (#128)
+ * it gains `RESUMED_SYSTEM_FRAMING`.
+ */
+export function buildSystemPrompt(args: Args): string | undefined {
+  let base: string | undefined;
+  if (args.mode === "review") {
+    base = buildReviewSystemPrompt();
+  } else if (args.mode === "complete") {
+    base = buildCompleteSystemPrompt();
+  }
+  if (base === undefined) {
+    return undefined;
+  }
+  return args.resume ? `${base}\n${RESUMED_SYSTEM_FRAMING}` : base;
+}
+
+function buildBasePrompt(args: Args): string {
   if (args.mode === "capture") {
     return buildCapturePrompt(args.description ?? "");
   }
@@ -1471,7 +1524,7 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   if (!args) {
     emitError(
-      "Missing or invalid arguments. Usage: run-task.js --project-root <abs path> [--mode execute|elaborate|reElaborate|capture|captureElaborate|executeYolo|delete|backlog|restore|discuss|review|complete] (--task-id <NNN> for execute/elaborate/delete/backlog/restore/review/complete; --review-location kept|worktree|main for review; --description <text> for capture/captureElaborate/executeYolo; BOTH --task-id <NNN> and --description <text> for reElaborate; --description <text> for discuss with --task-id OPTIONAL (omit it for a whole-project discussion); optional --resume <session id> for discuss only)",
+      "Missing or invalid arguments. Usage: run-task.js --project-root <abs path> [--mode execute|elaborate|reElaborate|capture|captureElaborate|executeYolo|delete|backlog|restore|discuss|review|complete] (--task-id <NNN> for execute/elaborate/delete/backlog/restore/review/complete; --review-location kept|worktree|main for review; --description <text> for capture/captureElaborate/executeYolo; BOTH --task-id <NNN> and --description <text> for reElaborate; --description <text> for discuss with --task-id OPTIONAL (omit it for a whole-project discussion); optional --resume <session id> for any mode)",
     );
     process.exit(1);
     return;
@@ -1517,7 +1570,6 @@ async function main(): Promise<void> {
     // `AskUserQuestion` MUST be stripped from the merged allowlist for the
     // callback to fire. Never set `canUseTool` for any other mode — an
     // autonomous verb must never park.
-    const isReview = args.mode === "review";
     const isInteractive = isInteractiveMode(args.mode);
     const baseExtraAllowed = Array.from(
       new Set([
@@ -1583,6 +1635,7 @@ async function main(): Promise<void> {
       process.stdin.resume();
     }
 
+    const systemPrompt = buildSystemPrompt(args);
     const response = query({
       prompt: buildPrompt(args),
       options: {
@@ -1590,10 +1643,7 @@ async function main(): Promise<void> {
         permissionMode: "acceptEdits",
         maxBudgetUsd: isDiscuss ? DISCUSS_MAX_BUDGET_USD : MAX_BUDGET_USD,
         allowedTools,
-        ...(isReview ? { systemPrompt: buildReviewSystemPrompt() } : {}),
-        ...(args.mode === "complete"
-          ? { systemPrompt: buildCompleteSystemPrompt() }
-          : {}),
+        ...(systemPrompt !== undefined ? { systemPrompt } : {}),
         ...(isInteractive
           ? {
               canUseTool: async (
@@ -1654,6 +1704,18 @@ async function main(): Promise<void> {
           : {}),
         ...(args.resume ? { resume: args.resume } : {}),
       },
+    });
+
+    // #128: the app's Stop sends SIGTERM. Close the active query first so the
+    // Claude CLI child is torn down (not orphaned) and its session transcript is
+    // left resumable for a held conversation, then exit.
+    process.once("SIGTERM", () => {
+      try {
+        response.close();
+      } catch {
+        // Best-effort: we are exiting regardless.
+      }
+      process.exit(143);
     });
 
     // Maps a `tool_use` block's id → tool name so a later denied `tool_result`

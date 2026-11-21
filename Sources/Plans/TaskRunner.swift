@@ -531,10 +531,10 @@ final class TaskRun {
     /// argument builder emits the flag only when mode is `.review`).
     let reviewLocation: ReviewLocation?
 
-    /// The Agent SDK session id a `.discuss` turn resumes, passed to the runner
-    /// as `--resume <id>` so the agent keeps the earlier conversation's context.
-    /// `nil` for a first discussion turn and for every other mode (ignored by
-    /// the argument builder for non-discuss modes).
+    /// The Agent SDK session id this run resumes, passed to the runner as
+    /// `--resume <id>` so the agent keeps the earlier conversation's context.
+    /// A discuss turn resumes its lineage; since #128 an action on a HELD plan
+    /// resumes the held (interrupted) session. `nil` starts a fresh session.
     let resume: String?
 
     /// The authoritative real task id the launcher reported via a `captured`
@@ -642,6 +642,17 @@ final class TaskRun {
     private(set) var pendingQuestion: PendingReviewQuestion?
 
     /// A guided-review question paired with the `toolUseId` its answer must echo.
+    /// True when this run ended because the user stopped it (`stop()`), as
+    /// opposed to a natural or errored finish (#128). `finish` records a stop
+    /// exactly like a clean finish, so this is the only signal the plan's agent
+    /// has that the run was INTERRUPTED and its session should be held.
+    private(set) var wasStopped = false
+
+    /// True when this run ended (any path) while parked on an `AskUserQuestion`
+    /// (#128). `finish` clears `pendingQuestion`, so the parked state is
+    /// snapshotted here first; an abandoned question also holds the session.
+    private(set) var endedWhileParked = false
+
     struct PendingReviewQuestion: Equatable {
         let toolUseId: String
         let questions: [ReviewQuestion]
@@ -732,6 +743,8 @@ final class TaskRun {
         error = nil
         sessionID = nil
         reply = nil
+        wasStopped = false
+        endedWhileParked = false
         buffer = Data()
         completionGate = RunCompletionGate()
         spawnGeneration += 1
@@ -788,6 +801,7 @@ final class TaskRun {
     /// nothing is running.
     func stop() {
         guard isRunning else { return }
+        wasStopped = true
         process?.terminate()
         process = nil
         finish(error: nil)
@@ -869,10 +883,11 @@ final class TaskRun {
         if mode == .discuss, apply {
             arguments += ["--apply"]
         }
-        // `--resume` continues a prior Agent SDK session. Only a discussion is
-        // conversational, so it is dropped for every other mode (the runner
-        // rejects it there).
-        if mode == .discuss, let resume, !resume.isEmpty {
+        // `--resume` continues a prior Agent SDK session. Since #128 it is
+        // emitted for ANY mode when given (a held, interrupted session can be
+        // continued by any action), always LAST. Callers pass nil when nothing
+        // is held, so fire-and-forget argv is unchanged.
+        if let resume, !resume.isEmpty {
             arguments += ["--resume", resume]
         }
         return arguments
@@ -1249,6 +1264,8 @@ final class TaskRun {
         // #083: a finishing review run abandons any still-parked question and
         // closes its stdin pipe's write end so the child (if still draining) sees
         // EOF. Best-effort — ignore a close error on an already-torn-down handle.
+        // #128: snapshot whether the run was parked BEFORE clearing the question.
+        endedWhileParked = pendingQuestion != nil
         pendingQuestion = nil
         if let standardInput {
             try? standardInput.fileHandleForWriting.close()
@@ -1590,7 +1607,7 @@ final class TaskRunner {
     private func launchRun(_ run: TaskRun, agent: PlanAgent, projectPath: String) {
         let onFinish: () -> Void = { [weak self, weak agent, weak run] in
             guard let agent, let run else { return }
-            agent.completeRunSegment(run)
+            agent.completeRunSegment(run, projectRoot: projectPath)
             self?.onAnyRunFinished?(projectPath)
         }
         run.onEvent = { [weak agent, weak run] _ in
@@ -1707,16 +1724,24 @@ final class TaskRunner {
     /// to the `TaskRun`'s `--keep` process flag so an execute run's worktree is
     /// preserved for parallel review. Defaulted false to keep existing call sites
     /// compiling.
+    /// `resume` (#128) is an explicit session to continue; when `nil` the run
+    /// resumes the plan's HELD session (an interrupted run's, see
+    /// `PlanAgent.hold`) when it lives in `projectPath` and `mode` is a skill
+    /// action that can continue a conversation (`resumesHeldSession`). With
+    /// nothing held, the argv is exactly today's.
     func run(projectPath: String, taskID: String, mode: RunMode = .execute,
-             description: String? = nil, deep: Bool = false, keep: Bool = false) {
+             description: String? = nil, deep: Bool = false, keep: Bool = false,
+             resume: String? = nil) {
         let key = Self.runKey(projectPath: projectPath, taskID: taskID)
         let agent = agentOrCreate(key: key)
         guard agent.canStartNow else {
             runnerLog.notice("run ignored: agent for task \(taskID, privacy: .public) is busy")
             return
         }
+        let effectiveResume = resume
+            ?? (Self.resumesHeldSession(mode) ? agent.heldResume(forCwd: projectPath) : nil)
         let taskRun = TaskRun(taskID: taskID, mode: mode, description: description,
-                              deep: deep, keep: keep)
+                              deep: deep, keep: keep, resume: effectiveResume)
         guard agent.beginRunSegment(taskRun) else { return }
         launchRun(taskRun, agent: agent, projectPath: projectPath)
     }
@@ -1727,14 +1752,24 @@ final class TaskRunner {
     /// tracked run (spinner, live log) while its question/answer exchange flows
     /// over the run's stdin pipe. Unlike `run(...)` it carries NO description and
     /// threads the `ReviewLocation` through to the `--review-location` flag.
-    func review(projectPath: String, taskID: String, location: ReviewLocation) {
+    ///
+    /// `resume` (#128): an explicit session to continue, else the plan's held
+    /// session when it lives in `projectPath`. A `kept` review runs in the kept
+    /// worktree, where the CLI can't find a project-root session, so it ALWAYS
+    /// starts fresh (and, via `PlanAgent.nextHold`, leaves the hold intact).
+    func review(projectPath: String, taskID: String, location: ReviewLocation,
+                resume: String? = nil) {
         let key = Self.runKey(projectPath: projectPath, taskID: taskID)
         let agent = agentOrCreate(key: key)
         guard agent.canStartNow else {
             runnerLog.notice("review ignored: agent for task \(taskID, privacy: .public) is busy")
             return
         }
-        let taskRun = TaskRun(taskID: taskID, mode: .review, reviewLocation: location)
+        let effectiveResume = location == .kept
+            ? nil
+            : (resume ?? agent.heldResume(forCwd: projectPath))
+        let taskRun = TaskRun(taskID: taskID, mode: .review, resume: effectiveResume,
+                              reviewLocation: location)
         guard agent.beginRunSegment(taskRun) else { return }
         launchRun(taskRun, agent: agent, projectPath: projectPath)
     }
@@ -1745,8 +1780,23 @@ final class TaskRunner {
     /// branch and archives the task. Keyed like any other run (a no-op while a
     /// run for this task is in flight); its questions arrive as `.question`
     /// events and are answered over stdin exactly like a guided review.
-    func complete(projectPath: String, taskID: String) {
-        run(projectPath: projectPath, taskID: taskID, mode: .complete)
+    /// `resume` (#128) behaves as in `run(...)`: explicit, else the held session.
+    func complete(projectPath: String, taskID: String, resume: String? = nil) {
+        run(projectPath: projectPath, taskID: taskID, mode: .complete, resume: resume)
+    }
+
+    /// Whether a `run(...)` launch of `mode` continues the plan's held session
+    /// (#128): the skill actions a user may "carry on" with after an interrupt.
+    /// Discuss resumes through `launchDiscuss`; capture modes never resume (a
+    /// fresh synthetic agent holds nothing); delete / backlog / restore are
+    /// housekeeping moves that start clean and leave the hold as it is.
+    nonisolated static func resumesHeldSession(_ mode: RunMode) -> Bool {
+        switch mode {
+        case .execute, .elaborate, .reElaborate, .reElaborateReview, .review, .complete:
+            return true
+        case .capture, .captureElaborate, .executeYolo, .delete, .backlog, .restore, .discuss:
+            return false
+        }
     }
 
     /// The review session a discussion may resume, or `nil` when it can't be

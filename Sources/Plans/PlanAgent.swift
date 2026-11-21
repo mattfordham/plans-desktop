@@ -82,6 +82,41 @@ final class PlanAgent {
         let summary: String?
     }
 
+    /// The held conversation (#128): the session of a run the user INTERRUPTED
+    /// (stopped, or abandoned while parked on a question) and that can be
+    /// resumed from the project root. While set, action launches resume it
+    /// (`--resume`) so the user can discuss and then carry on or switch skill in
+    /// the same context. `nil` means every launch starts clean (today's
+    /// behaviour). In-memory only — never persisted (plan files are public).
+    private(set) var hold: SessionHold?
+
+    /// A held, resumable session: its id, the directory it ran in, the mode
+    /// that was interrupted (so "Continue" can re-launch it), and a short
+    /// summary of where it got to.
+    struct SessionHold: Equatable {
+        let id: String
+        let cwd: String
+        let mode: RunMode
+        let summary: String?
+    }
+
+    /// The facts about a finished run that decide the next hold. A value type so
+    /// `nextHold` stays pure and testable without a live process.
+    struct EndedRun: Equatable {
+        let mode: RunMode
+        /// The run's reported session id, if any.
+        let sessionID: String?
+        /// The directory the run's SESSION lives in, or `nil` when it is not
+        /// known to be the project root (a kept review runs in its worktree).
+        let cwd: String?
+        let wasStopped: Bool
+        let endedWhileParked: Bool
+        let failed: Bool
+        /// The session this run was launched resuming (`--resume`), if any.
+        let resumedFrom: String?
+        let summary: String?
+    }
+
     init() {}
 
     // MARK: - Pure gate
@@ -163,7 +198,11 @@ final class PlanAgent {
     /// its cwd, so the CLI can't resume its session from the project root —
     /// recording a nil session makes the composer naturally carry the summary as
     /// context instead of resuming a session the CLI can't find.
-    func completeRunSegment(_ run: TaskRun) {
+    ///
+    /// #128: also advances the session `hold` via `nextHold`, against
+    /// `projectRoot` (the path the run was launched for; defaults to the run's
+    /// own project path).
+    func completeRunSegment(_ run: TaskRun, projectRoot: String? = nil) {
         let sessionID = run.mode == .review
             ? TaskRunner.resumableReviewSession(sessionID: run.sessionID,
                                                 location: run.reviewLocation)
@@ -171,7 +210,53 @@ final class PlanAgent {
         recordLineage(sessionID: sessionID,
                       cwd: run.runProjectPath ?? "",
                       summary: run.reply)
+        hold = Self.nextHold(current: hold, endedRun: EndedRun(run),
+                             projectRoot: projectRoot ?? run.runProjectPath ?? "")
         state = .idle
+    }
+
+    // MARK: - Session hold (#128)
+
+    /// The pure hold transition for a run that just ended.
+    ///
+    /// - Discuss turns and capture modes never touch the hold.
+    /// - A run whose session doesn't live in `projectRoot` (a kept review) never
+    ///   sets it and leaves any existing hold intact.
+    /// - An INTERRUPTED run (stopped, or abandoned while parked) with a session
+    ///   sets the hold to that session (re-pointing it when a held run is
+    ///   stopped again). Interrupted before any session arrived: unchanged.
+    /// - A failed run keeps the current hold.
+    /// - A clean finish of a run launched FROM the hold clears it; any other
+    ///   clean finish leaves it as it was (so a clean run with no hold stays nil).
+    static func nextHold(current: SessionHold?, endedRun: EndedRun,
+                         projectRoot: String) -> SessionHold? {
+        guard endedRun.mode != .discuss, endedRun.mode.usesTaskID else { return current }
+        guard let cwd = endedRun.cwd, cwd == projectRoot else { return current }
+        if endedRun.wasStopped || endedRun.endedWhileParked {
+            guard let id = endedRun.sessionID, !id.isEmpty else { return current }
+            return SessionHold(id: id, cwd: cwd, mode: endedRun.mode,
+                               summary: endedRun.summary)
+        }
+        if endedRun.failed { return current }
+        if let current, endedRun.resumedFrom == current.id { return nil }
+        return current
+    }
+
+    /// The held session an action launched in `cwd` should resume, or `nil`
+    /// when nothing is held or the hold lives in another directory.
+    func heldResume(forCwd cwd: String) -> String? {
+        guard let hold, hold.cwd == cwd else { return nil }
+        return hold.id
+    }
+
+    /// "Close conversation" (#128): a full idle-only reset — transcript,
+    /// thread, lineage AND the hold — so the next action starts clean. Returns
+    /// whether it ran (refused while the agent is busy).
+    @discardableResult
+    func closeConversation() -> Bool {
+        guard reset() else { return false }
+        hold = nil
+        return true
     }
 
     // MARK: - Discuss turns (delegated to the owned thread)
@@ -332,6 +417,11 @@ final class PlanAgent {
         state = .needsInput
     }
 
+    /// Test seam: installs a session hold directly. DEBUG-only.
+    func setHoldForTesting(_ hold: SessionHold?) {
+        self.hold = hold
+    }
+
     /// Test seam: adopts a pre-built `TaskRun` as this agent's current run
     /// segment WITHOUT going through the gate (mirrors the old
     /// `TaskRunner.ingestRunForTesting`, which inserted straight into `runs`).
@@ -361,5 +451,28 @@ enum AgentSegment: Identifiable {
         case let .turn(turn):
             return "turn:" + turn.id.uuidString
         }
+    }
+}
+
+extension PlanAgent.EndedRun {
+    /// Snapshots a finished `TaskRun`. A kept review's session lives under the
+    /// kept worktree, so its `cwd` is `nil` (never the project root). The
+    /// summary prefers the clean reply, else the last streamed text chunk (a
+    /// stopped run rarely has a reply).
+    @MainActor
+    init(_ run: TaskRun) {
+        let keptReview = run.mode == .review && run.reviewLocation == .kept
+        let lastText = run.lines.reversed().lazy.compactMap { logged -> String? in
+            if case let .text(chunk) = logged.event { return chunk }
+            return nil
+        }.first
+        self.init(mode: run.mode,
+                  sessionID: run.sessionID,
+                  cwd: keptReview ? nil : run.runProjectPath,
+                  wasStopped: run.wasStopped,
+                  endedWhileParked: run.endedWhileParked,
+                  failed: run.error != nil,
+                  resumedFrom: run.resume,
+                  summary: run.reply ?? lastText)
     }
 }

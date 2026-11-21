@@ -311,6 +311,58 @@ final class TaskRunnerTests: XCTestCase {
         XCTAssertEqual(lines.count, 1, "exactly one outcome record")
     }
 
+    // MARK: - #128: why a run ended
+
+    /// A user `stop()` records that the run was stopped, so the agent can hold
+    /// its session for an interrupt-and-discuss conversation.
+    @MainActor
+    func testStoppedRunReportsWasStopped() {
+        let run = TaskRun(taskID: "128", mode: .execute, outcomeLog: tempOutcomeLog())
+        run.markRunningForTesting(projectPath: "/proj")
+        XCTAssertFalse(run.wasStopped)
+        run.stop()
+        XCTAssertTrue(run.wasStopped)
+        XCTAssertFalse(run.endedWhileParked)
+    }
+
+    /// A natural (clean) finish is not a stop.
+    @MainActor
+    func testNaturalFinishDoesNotReportStopped() {
+        let run = TaskRun(taskID: "128", mode: .execute, outcomeLog: tempOutcomeLog())
+        run.markRunningForTesting(projectPath: "/proj")
+        run.processExitedForTesting(status: 0)
+        run.streamClosedForTesting()
+        XCTAssertFalse(run.isRunning)
+        XCTAssertFalse(run.wasStopped)
+        XCTAssertFalse(run.endedWhileParked)
+    }
+
+    /// An errored finish is not a stop either.
+    @MainActor
+    func testErroredFinishDoesNotReportStopped() {
+        let run = TaskRun(taskID: "128", mode: .execute, outcomeLog: tempOutcomeLog())
+        run.markRunningForTesting(projectPath: "/proj")
+        run.processExitedForTesting(status: 2)
+        run.streamClosedForTesting()
+        XCTAssertNotNil(run.error)
+        XCTAssertFalse(run.wasStopped)
+    }
+
+    /// A run that ends while parked on an `AskUserQuestion` records it, even
+    /// though `finish` clears the pending question.
+    @MainActor
+    func testRunEndingWhileParkedRecordsIt() {
+        let run = TaskRun(taskID: "128", mode: .review, reviewLocation: .main,
+                          outcomeLog: tempOutcomeLog())
+        run.markRunningForTesting(projectPath: "/proj")
+        run.ingestForTesting(#"{"kind":"question","toolUseId":"t1","questions":[{"question":"Approve?","header":"h","options":[{"label":"Yes"}]}]}"# + "\n")
+        XCTAssertNotNil(run.pendingQuestion)
+        run.stop()
+        XCTAssertNil(run.pendingQuestion)
+        XCTAssertTrue(run.endedWhileParked)
+        XCTAssertTrue(run.wasStopped)
+    }
+
     // MARK: - Session / reply (discussion)
 
     func testDecodesSession() throws {
@@ -458,14 +510,48 @@ final class TaskRunnerTests: XCTestCase {
         ])
     }
 
-    func testArgumentsIgnoreResumeForNonDiscussModes() {
-        for mode in [RunMode.execute, .elaborate, .reElaborate] {
+    /// #128: `--resume` is emitted for ANY mode when a non-empty resume is
+    /// given, always last in argv.
+    func testArgumentsEmitResumeForAnyModeWhenProvided() {
+        let modes: [RunMode] = [.execute, .elaborate, .reElaborate, .reElaborateReview,
+                                .review, .complete, .delete, .backlog, .restore,
+                                .discuss, .capture, .captureElaborate, .executeYolo]
+        for mode in modes {
             let args = TaskRun.arguments(
                 scriptPath: "/s", projectPath: "/p", taskID: "1",
-                mode: mode, description: "d", deep: true, keep: false, resume: "sess-1"
+                mode: mode, description: "d", deep: true, keep: false, resume: "sess-1",
+                reviewLocation: .main
             )
-            XCTAssertFalse(args.contains("--resume"), "\(mode) must not pass --resume")
-            XCTAssertEqual(args.last, "--deep")
+            XCTAssertEqual(Array(args.suffix(2)), ["--resume", "sess-1"], "\(mode)")
+        }
+    }
+
+    /// #128: with no resume (no hold) every mode's argv is byte-identical to the
+    /// pre-#128 shape — fire-and-forget launches stay clean-context.
+    func testArgumentsWithoutResumeAreUnchangedForEveryMode() {
+        func args(_ mode: RunMode, _ resume: String?) -> [String] {
+            TaskRun.arguments(scriptPath: "/s", projectPath: "/p", taskID: "1",
+                              mode: mode, description: "d", deep: true, keep: true,
+                              resume: resume, reviewLocation: .kept)
+        }
+        let expected: [RunMode: [String]] = [
+            .execute: ["/s", "--project-root", "/p", "--task-id", "1", "--description", "d", "--mode", "execute", "--deep", "--keep"],
+            .elaborate: ["/s", "--project-root", "/p", "--task-id", "1", "--description", "d", "--mode", "elaborate", "--deep", "--keep"],
+            .reElaborate: ["/s", "--project-root", "/p", "--task-id", "1", "--description", "d", "--mode", "reElaborate", "--deep", "--keep"],
+            .reElaborateReview: ["/s", "--project-root", "/p", "--task-id", "1", "--description", "d", "--mode", "reElaborateReview", "--deep", "--keep"],
+            .review: ["/s", "--project-root", "/p", "--task-id", "1", "--mode", "review", "--review-location", "kept", "--deep", "--keep"],
+            .complete: ["/s", "--project-root", "/p", "--task-id", "1", "--mode", "complete", "--deep", "--keep"],
+            .delete: ["/s", "--project-root", "/p", "--task-id", "1", "--mode", "delete", "--deep", "--keep"],
+            .backlog: ["/s", "--project-root", "/p", "--task-id", "1", "--mode", "backlog", "--deep", "--keep"],
+            .restore: ["/s", "--project-root", "/p", "--task-id", "1", "--mode", "restore", "--deep", "--keep"],
+            .discuss: ["/s", "--project-root", "/p", "--task-id", "1", "--description", "d", "--mode", "discuss", "--deep", "--keep"],
+            .capture: ["/s", "--project-root", "/p", "--description", "d", "--mode", "capture", "--deep", "--keep"],
+            .captureElaborate: ["/s", "--project-root", "/p", "--description", "d", "--mode", "captureElaborate", "--deep", "--keep"],
+            .executeYolo: ["/s", "--project-root", "/p", "--description", "d", "--mode", "executeYolo", "--deep", "--keep"],
+        ]
+        for (mode, want) in expected {
+            XCTAssertEqual(args(mode, nil), want, "\(mode)")
+            XCTAssertEqual(args(mode, ""), want, "\(mode) empty resume")
         }
     }
 
@@ -2662,10 +2748,20 @@ final class TaskRunnerTests: XCTestCase {
         let args = TaskRun.arguments(
             scriptPath: "/s", projectPath: "/p", taskID: "083",
             mode: .complete, description: "ignored", deep: false, keep: false,
-            resume: "ignored", reviewLocation: .kept
+            resume: nil, reviewLocation: .kept
         )
         XCTAssertEqual(args, [
             "/s", "--project-root", "/p", "--task-id", "083", "--mode", "complete",
+        ])
+        // #128: a held session is resumed by complete too (still last in argv).
+        let resumed = TaskRun.arguments(
+            scriptPath: "/s", projectPath: "/p", taskID: "083",
+            mode: .complete, description: "ignored", deep: false, keep: false,
+            resume: "s-held", reviewLocation: .kept
+        )
+        XCTAssertEqual(resumed, [
+            "/s", "--project-root", "/p", "--task-id", "083", "--mode", "complete",
+            "--resume", "s-held",
         ])
     }
 
@@ -2898,5 +2994,98 @@ final class TaskRunnerTests: XCTestCase {
         runner.stopAllRunning()
         XCTAssertFalse(runRec.runs[0].isRunning)
         XCTAssertFalse(discussRec.runs[0].isRunning)
+    }
+
+    // MARK: - #128: held sessions resume through the launchers
+
+    /// Stops `runner`'s execute of `taskID` with a reported session, so the
+    /// plan's agent holds it.
+    @MainActor
+    private func holdPlan(_ runner: TaskRunner, _ rec: RunLaunchRecorder,
+                          taskID: String = "7", session: String = "s-held") {
+        runner.run(projectPath: "/p", taskID: taskID, mode: .execute)
+        let run = rec.runs.last!
+        run.markRunningForTesting(projectPath: "/p", onFinish: rec.finishers.last!)
+        run.ingestForTesting(#"{"kind":"session","sessionId":"\#(session)"}"# + "\n")
+        run.stop()
+    }
+
+    @MainActor
+    func testStoppedRunHoldsSessionOnTheAgent() {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        holdPlan(runner, runRec)
+        XCTAssertEqual(runner.agent(for: "7", in: "/p")?.hold?.id, "s-held")
+    }
+
+    @MainActor
+    func testHeldPlanExecuteResumesHeldSession() {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        holdPlan(runner, runRec)
+        runner.run(projectPath: "/p", taskID: "7", mode: .execute)
+        XCTAssertEqual(runRec.runs.last?.resume, "s-held")
+        XCTAssertTrue(TaskRun.arguments(scriptPath: "/s", projectPath: "/p", taskID: "7",
+                                        mode: .execute, description: nil, deep: false,
+                                        keep: false, resume: runRec.runs.last?.resume)
+            .suffix(2) == ["--resume", "s-held"])
+    }
+
+    @MainActor
+    func testHeldPlanReviewAndCompleteResumeHeldSession() {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        holdPlan(runner, runRec)
+        runner.review(projectPath: "/p", taskID: "7", location: .main)
+        XCTAssertEqual(runRec.runs.last?.mode, .review)
+        XCTAssertEqual(runRec.runs.last?.resume, "s-held")
+        runRec.runs.last!.finishForTesting(projectPath: "/p", error: "boom")
+        runRec.finishers.last!()
+        runner.complete(projectPath: "/p", taskID: "7")
+        XCTAssertEqual(runRec.runs.last?.mode, .complete)
+        XCTAssertEqual(runRec.runs.last?.resume, "s-held")
+    }
+
+    /// A kept review starts fresh in its own session and leaves the hold intact.
+    @MainActor
+    func testKeptReviewOnHeldPlanStartsFreshAndKeepsHold() {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        holdPlan(runner, runRec)
+        runner.review(projectPath: "/p", taskID: "7", location: .kept)
+        let review = runRec.runs.last!
+        XCTAssertNil(review.resume)
+        review.markRunningForTesting(projectPath: "/p", onFinish: runRec.finishers.last!)
+        review.ingestForTesting(#"{"kind":"session","sessionId":"s-kept"}"# + "\n")
+        review.stop()
+        XCTAssertEqual(runner.agent(for: "7", in: "/p")?.hold?.id, "s-held")
+    }
+
+    /// Unheld plans launch with no resume — today's arguments.
+    @MainActor
+    func testUnheldPlanLaunchesWithoutResume() {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        runner.run(projectPath: "/p", taskID: "7", mode: .elaborate)
+        runner.review(projectPath: "/p", taskID: "8", location: .main)
+        runner.complete(projectPath: "/p", taskID: "9")
+        runner.capture(projectPath: "/p", description: "new")
+        XCTAssertEqual(runRec.runs.map(\.resume), [nil, nil, nil, nil])
+    }
+
+    /// A clean finish of the action launched from the hold clears it.
+    @MainActor
+    func testCleanFinishFromHoldClearsIt() {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        holdPlan(runner, runRec)
+        runner.run(projectPath: "/p", taskID: "7", mode: .execute)
+        let resumed = runRec.runs.last!
+        resumed.markRunningForTesting(projectPath: "/p", onFinish: runRec.finishers.last!)
+        resumed.processExitedForTesting(status: 0)
+        resumed.streamClosedForTesting()
+        XCTAssertNil(runner.agent(for: "7", in: "/p")?.hold)
+    }
+
+    /// An explicit `resume:` wins over the hold (and works with no hold).
+    @MainActor
+    func testExplicitResumeParameterIsPassedThrough() {
+        let (runner, runRec, _) = makeRunLauncherRunner()
+        runner.run(projectPath: "/p", taskID: "7", mode: .execute, resume: "s-explicit")
+        XCTAssertEqual(runRec.runs.last?.resume, "s-explicit")
     }
 }

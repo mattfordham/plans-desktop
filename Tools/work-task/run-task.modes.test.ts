@@ -6,7 +6,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseArgs, buildPrompt, isInteractiveMode } from "./run-task.ts";
+import { parseArgs, buildPrompt, buildSystemPrompt, isInteractiveMode, RESUMED_LEAD } from "./run-task.ts";
 
 test("complete mode parses with a task id and no description", () => {
   const args = parseArgs(["--project-root", "/p", "--task-id", "083", "--mode", "complete"]);
@@ -20,11 +20,79 @@ test("complete mode without a task id is rejected", () => {
   assert.equal(parseArgs(["--project-root", "/p", "--mode", "complete"]), null);
 });
 
-test("complete mode rejects --resume", () => {
-  assert.equal(
-    parseArgs(["--project-root", "/p", "--task-id", "1", "--mode", "complete", "--resume", "s"]),
-    null,
-  );
+test("complete mode accepts --resume (#128)", () => {
+  const args = parseArgs(["--project-root", "/p", "--task-id", "1", "--mode", "complete", "--resume", "s"]);
+  assert.ok(args);
+  assert.equal(args.resume, "s");
+});
+
+// #128: every mode accepts --resume so a held (interrupted) session can be
+// continued by any action.
+const RESUME_ARGV: Record<string, string[]> = {
+  execute: ["--task-id", "7"],
+  elaborate: ["--task-id", "7"],
+  reElaborate: ["--task-id", "7", "--description", "tighten step 2"],
+  reElaborateReview: ["--task-id", "7"],
+  review: ["--task-id", "7", "--review-location", "main"],
+  complete: ["--task-id", "7"],
+  delete: ["--task-id", "7"],
+  backlog: ["--task-id", "7"],
+  restore: ["--task-id", "7"],
+  discuss: ["--task-id", "7", "--description", "why?"],
+  capture: ["--description", "new thing"],
+  captureElaborate: ["--description", "new thing"],
+  executeYolo: ["--description", "new thing"],
+};
+
+for (const [mode, extra] of Object.entries(RESUME_ARGV)) {
+  test(`${mode} mode accepts --resume`, () => {
+    const args = parseArgs(["--project-root", "/p", ...extra, "--mode", mode, "--resume", "sess-1"]);
+    assert.ok(args, mode);
+    assert.equal(args.resume, "sess-1");
+  });
+}
+
+test("--resume with no value is still rejected", () => {
+  assert.equal(parseArgs(["--project-root", "/p", "--task-id", "7", "--mode", "execute", "--resume"]), null);
+});
+
+for (const mode of ["execute", "elaborate", "reElaborate", "reElaborateReview"]) {
+  test(`resumed ${mode} prompt carries the continuation lead before the usual prompt`, () => {
+    const base = ["--project-root", "/p", ...RESUME_ARGV[mode], "--mode", mode];
+    const fresh = parseArgs(base);
+    const resumed = parseArgs([...base, "--resume", "sess-1"]);
+    assert.ok(fresh && resumed);
+    assert.equal(buildPrompt(resumed), `${RESUMED_LEAD}\n\n${buildPrompt(fresh)}`);
+    assert.ok(!buildPrompt(fresh).includes(RESUMED_LEAD), "no lead without --resume");
+  });
+}
+
+test("resumed review and complete stay bare slash commands", () => {
+  const review = parseArgs(["--project-root", "/p", "--task-id", "7", "--review-location", "main", "--mode", "review", "--resume", "s"]);
+  const complete = parseArgs(["--project-root", "/p", "--task-id", "7", "--mode", "complete", "--resume", "s"]);
+  assert.ok(review && complete);
+  assert.equal(buildPrompt(review), "/plan-review 7");
+  assert.equal(buildPrompt(complete), "/plan-complete 7");
+});
+
+test("resumed review/complete carry continuation framing in the system prompt only", () => {
+  for (const extra of [["--review-location", "main", "--mode", "review"], ["--mode", "complete"]]) {
+    const fresh = parseArgs(["--project-root", "/p", "--task-id", "7", ...extra]);
+    const resumed = parseArgs(["--project-root", "/p", "--task-id", "7", ...extra, "--resume", "s"]);
+    assert.ok(fresh && resumed);
+    const freshSys = buildSystemPrompt(fresh);
+    const resumedSys = buildSystemPrompt(resumed);
+    assert.ok(freshSys && resumedSys);
+    assert.ok(!freshSys.includes("continuing the conversation"));
+    assert.ok(resumedSys.startsWith(freshSys));
+    assert.ok(resumedSys.includes("continuing the conversation"));
+  }
+});
+
+test("non-interactive modes have no system prompt", () => {
+  const args = parseArgs(["--project-root", "/p", "--task-id", "7", "--mode", "execute", "--resume", "s"]);
+  assert.ok(args);
+  assert.equal(buildSystemPrompt(args), undefined);
 });
 
 test("complete prompt is a bare slash command (a trailer would become skill arguments)", () => {
