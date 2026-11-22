@@ -616,6 +616,8 @@ enum SmartView: String, CaseIterable, Equatable, Hashable {
     case failed
     /// Backlogged (deferred) tasks, across every project.
     case backlog
+    /// Completed tasks, across every project (sourced from `ProjectTasks.tasks`).
+    case completed
 
     /// The sidebar label for this view, from the shared vocabulary.
     var label: String {
@@ -627,6 +629,7 @@ enum SmartView: String, CaseIterable, Equatable, Hashable {
         case .blocked: return "Blocked"
         case .failed: return "Failed"
         case .backlog: return TaskStatus.backlogFilterLabel
+        case .completed: return TaskStatus.completed.filterLabel
         case .all: return TaskStatus.allPlansFilterLabel
         }
     }
@@ -641,6 +644,7 @@ enum SmartView: String, CaseIterable, Equatable, Hashable {
         case .blocked: return TaskStatusIndicator.blockedSymbol
         case .failed: return TaskStatusIndicator.failureSymbol
         case .backlog: return TaskStatus.backlogSymbolName
+        case .completed: return TaskStatus.completed.symbolName
         case .all: return TaskStatus.allPlansSymbolName
         }
     }
@@ -655,6 +659,7 @@ enum SmartView: String, CaseIterable, Equatable, Hashable {
         case .blocked: return TaskStatusIndicator.blockedColor
         case .failed: return TaskStatusIndicator.failureColor
         case .backlog: return TaskStatus.backlogGlanceColor
+        case .completed: return TaskStatus.completed.glanceColor
         case .all: return TaskStatusIndicator.neutralColor
         }
     }
@@ -900,10 +905,10 @@ enum BrowserViewModel {
     /// re-sort — it preserves `TaskParser`'s order — and performs no I/O or
     /// SwiftUI work.
     /// Resolves a composite row id to its `TaskRow` by scanning EVERY project's
-    /// active rows AND backlog rows (the same cross-project lookup the card stack
-    /// and the plan-detail column both need). Returns the first row whose
-    /// `id` matches; `nil` when nothing across any project matches (e.g. a
-    /// completed/closed task or a project that disappeared). Pure value work —
+    /// active rows, backlog rows, AND completed rows (the same cross-project
+    /// lookup the card stack and the plan-detail column both need). Returns the
+    /// first row whose `id` matches; `nil` when nothing across any project
+    /// matches (a deleted task or a project that disappeared). Pure value work —
     /// no I/O, no SwiftUI.
     ///
     /// Backlog rows MUST be searched here, not just active ones (#077 follow-up).
@@ -914,24 +919,32 @@ enum BrowserViewModel {
     /// a resolver scanning only `activeRows` could never match one and the pane
     /// fell through to its "Plan not found" placeholder.
     ///
-    /// Active rows are searched FIRST so they win any id collision. A task id
-    /// cannot legitimately occupy `pending/` and `backlog/` at once (the
-    /// plan-backlog / plan-restore skills MOVE the file), but if a stale poll ever
-    /// surfaced both, the active row is the truthful one — it reflects the task's
-    /// live, outstanding state.
+    /// Completed rows MUST be searched here too (#131). The `.completed` smart
+    /// view lists finished plans via `completedRows(_:)`, and clicking one opens
+    /// it READ-ONLY in the detail column; without this arm `validSelection` would
+    /// clear the selection and the dock would close.
+    ///
+    /// Search order is active → backlog → completed, so active rows win any id
+    /// collision. A task id cannot legitimately occupy `pending/`, `backlog/` and
+    /// `completed/` at once (the plan-backlog / plan-restore / completion skills
+    /// MOVE the file), but if a stale poll ever surfaced more than one, the active
+    /// row is the truthful one — it reflects the task's live, outstanding state.
     static func resolveRow(in projects: [ProjectTasks], id: TaskRow.ID) -> TaskRow? {
         if let active = projects.flatMap({ activeRows($0) }).first(where: { $0.id == id }) {
             return active
         }
+        if let backlog = projects.flatMap({ backlogRows($0) }).first(where: { $0.id == id }) {
+            return backlog
+        }
         return projects
-            .flatMap { backlogRows($0) }
+            .flatMap { completedRows($0) }
             .first { $0.id == id }
     }
 
     /// The detail-column selection after a store refresh: `id` unchanged while
-    /// `resolveRow` still finds it (active OR backlog), else `nil` — the plan
-    /// completed, was deleted, or its project disappeared. A `nil` selection
-    /// stays `nil`. Pure value work — no I/O, no SwiftUI.
+    /// `resolveRow` still finds it (active, backlog, OR completed), else `nil` —
+    /// the plan was deleted, or its project disappeared. A `nil` selection stays
+    /// `nil`. Pure value work — no I/O, no SwiftUI.
     static func validSelection(_ id: TaskRow.ID?, in projects: [ProjectTasks]) -> TaskRow.ID? {
         guard let id, resolveRow(in: projects, id: id) != nil else { return nil }
         return id
@@ -1052,6 +1065,23 @@ enum BrowserViewModel {
     /// "Backlogged" section, shown only while `store.showBacklog` is on.
     static func backlogRows(_ project: ProjectTasks) -> [TaskRow] {
         project.backloggedTasks.map { task in
+            TaskRow(
+                projectPath: project.projectPath,
+                projectName: project.projectName,
+                task: task
+            )
+        }
+    }
+
+    /// The completed plan rows for ONE project (#131).
+    ///
+    /// Maps the project's completed tasks (filtered from `project.tasks`, NOT
+    /// `activeRows`, which drops `.completed`) into `TaskRow`s carrying the
+    /// owning project identity — mirroring `backlogRows(_:)`/`activeRows(_:)`.
+    /// Preserves `TaskParser`'s order (no re-sort) and performs no I/O or
+    /// SwiftUI work. Consumed by the `.completed` smart-view lens.
+    static func completedRows(_ project: ProjectTasks) -> [TaskRow] {
+        project.tasks.filter { $0.status == .completed }.map { task in
             TaskRow(
                 projectPath: project.projectPath,
                 projectName: project.projectName,
@@ -1307,6 +1337,8 @@ enum BrowserViewModel {
         switch view {
         case .backlog:
             return projects.flatMap { backlogRows($0) }
+        case .completed:
+            return projects.flatMap { completedRows($0) }
         case .inProgress:
             return projects.flatMap { activeRows($0) }
                 .filter { $0.task.status == .inProgress }

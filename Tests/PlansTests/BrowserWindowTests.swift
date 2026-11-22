@@ -568,11 +568,13 @@ final class BrowserWindowTests: XCTestCase {
         XCTAssertNil(resolveSelectedRow(twoProjectFixture(), "/proj1/999"))
     }
 
-    /// An id belonging to a completed/closed task (never in any `activeTasks`)
-    /// resolves to `nil` — the detail panel can't open on finished work.
-    func testResolveSelectedRowReturnsNilForCompletedTaskId() {
-        // p1's `tasks` includes a completed task, but `activeTasks` excludes it,
-        // so its composite id is unresolvable.
+    /// #131: an id belonging to a COMPLETED task now RESOLVES. The `.completed`
+    /// smart view lists finished plans (via `completedRows`, which scans
+    /// `project.tasks`), and clicking one must open it read-only in the detail
+    /// column — so `resolveRow` consults completed rows after active and backlog.
+    func testResolveSelectedRowReturnsCompletedTaskRow() {
+        // p1's `tasks` includes a completed task excluded from `activeTasks`; its
+        // composite id now resolves to the completed row.
         let p1 = makeProject(
             path: "/proj1",
             name: "proj1",
@@ -582,7 +584,9 @@ final class BrowserWindowTests: XCTestCase {
             ],
             activeTasks: [makeTask(id: "001", status: .inProgress)]
         )
-        XCTAssertNil(resolveSelectedRow([p1], "/proj1/099"))
+        let completed = resolveSelectedRow([p1], "/proj1/099")
+        XCTAssertEqual(completed?.id, "/proj1/099")
+        XCTAssertEqual(completed?.task.status, .completed)
         XCTAssertNotNil(resolveSelectedRow([p1], "/proj1/001"))
     }
 
@@ -704,17 +708,27 @@ final class BrowserWindowTests: XCTestCase {
         )
     }
 
-    /// A plan that completed (dropped out of `activeTasks`, so no longer in any
-    /// row collection) clears the selection.
-    func testValidSelectionClearsCompletedPlan() {
+    /// #131: a plan that COMPLETES (drops out of `activeTasks` but is still a
+    /// `.completed` task in `project.tasks`) KEEPS its selection — it now opens
+    /// read-only in the detail column via the completed-row lookup, so
+    /// `validSelection` must not clear it.
+    func testValidSelectionKeepsCompletedPlan() {
         let before = makeProject(
             path: "/proj1",
             name: "proj1",
+            tasks: [makeTask(id: "001", status: .inProgress)],
             activeTasks: [makeTask(id: "001", status: .inProgress)]
         )
-        let after = makeProject(path: "/proj1", name: "proj1", activeTasks: [])
+        // After completion the task leaves `activeTasks` but remains in `tasks`
+        // with `.completed` status, so it still resolves.
+        let after = makeProject(
+            path: "/proj1",
+            name: "proj1",
+            tasks: [makeTask(id: "001", status: .completed)],
+            activeTasks: []
+        )
         XCTAssertEqual(BrowserViewModel.validSelection("/proj1/001", in: [before]), "/proj1/001")
-        XCTAssertNil(BrowserViewModel.validSelection("/proj1/001", in: [after]))
+        XCTAssertEqual(BrowserViewModel.validSelection("/proj1/001", in: [after]), "/proj1/001")
     }
 
     /// A deleted plan (its id now matches nothing, while siblings remain)
@@ -1529,6 +1543,20 @@ final class BrowserWindowTests: XCTestCase {
         XCTAssertEqual(rows.map(\.id), ["/a/009", "/b/010"])
     }
 
+    func testSmartViewCompletedRowsAcrossProjects() {
+        let a = makeProject(
+            path: "/a", name: "A",
+            tasks: [makeTask(id: "001", status: .completed),
+                    makeTask(id: "002", status: .inProgress)]
+        )
+        let b = makeProject(
+            path: "/b", name: "B",
+            tasks: [makeTask(id: "003", status: .completed)]
+        )
+        let rows = BrowserViewModel.rows(in: [a, b], matching: .completed)
+        XCTAssertEqual(rows.map(\.id), ["/a/001", "/b/003"])
+    }
+
     func testSmartViewLabelsAndVocabulary() {
         XCTAssertEqual(SmartView.inProgress.label, TaskStatus.inProgress.filterLabel)
         XCTAssertEqual(SmartView.review.label, "Ready for review")
@@ -1541,6 +1569,9 @@ final class BrowserWindowTests: XCTestCase {
         XCTAssertEqual(SmartView.blocked.symbolName, TaskStatusIndicator.blockedSymbol)
         XCTAssertEqual(SmartView.failed.symbolName, TaskStatusIndicator.failureSymbol)
         XCTAssertNotEqual(SmartView.blocked.symbolName, SmartView.failed.symbolName)
+        XCTAssertEqual(SmartView.completed.label, TaskStatus.completed.filterLabel)
+        XCTAssertEqual(SmartView.completed.symbolName, TaskStatus.completed.symbolName)
+        XCTAssertEqual(SmartView.completed.color, TaskStatus.completed.glanceColor)
         // Non-empty labels/icons across every case (totality guard).
         for view in SmartView.allCases {
             XCTAssertFalse(view.label.isEmpty, "empty label for \(view)")
@@ -1556,7 +1587,7 @@ final class BrowserWindowTests: XCTestCase {
     func testSmartViewAllCasesOrder() {
         XCTAssertEqual(
             SmartView.allCases,
-            [.all, .review, .inReview, .pending, .inProgress, .blocked, .failed, .backlog]
+            [.all, .review, .inReview, .pending, .inProgress, .blocked, .failed, .backlog, .completed]
         )
     }
 
