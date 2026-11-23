@@ -421,8 +421,9 @@ struct BrowserWindow: View {
     /// resolved) sidebar selection — the single source of truth shared by the
     /// task lists and the detail-selection invariant (see
     /// `BrowserViewModel.displayedRows`). For `.project` that is its active rows
-    /// plus its backlog rows when `store.showBacklog` is on (an empty list if the
-    /// project can't be found); for `.allProjects` it is the stacked cards' rows.
+    /// plus its backlog rows when `store.showBacklog` is on and its completed rows
+    /// when `store.showCompleted` is on (an empty list if the project can't be
+    /// found); for `.allProjects` it is the stacked cards' rows.
     private var displayedRows: [TaskRow] {
         BrowserViewModel.displayedRows(
             for: BrowserViewModel.resolve(store.browserSelection, in: store.projects),
@@ -433,7 +434,8 @@ struct BrowserWindow: View {
                 order: store.projectOrderOverride,
                 viewMode: store.projectViewMode
             ),
-            showBacklog: store.showBacklog
+            showBacklog: store.showBacklog,
+            showCompleted: store.showCompleted
         )
     }
 
@@ -998,15 +1000,17 @@ enum BrowserViewModel {
     /// `selection` — single source of truth for both rendering and the
     /// detail-selection invariant. `.smart` → `rows(in:matching:)` over every
     /// project; `.project` → that project's active rows (+ backlog when
-    /// `showBacklog`); `.allProjects` → every `stackProjects` card's active rows
-    /// (+ backlog when `showBacklog`), where `stackProjects` is the card stack's
+    /// `showBacklog`, then + completed when `showCompleted`); `.allProjects` →
+    /// every `stackProjects` card's active rows (+ backlog when `showBacklog`;
+    /// never completed), where `stackProjects` is the card stack's
     /// view-mode-filtered project set. Per-card type filters are card-local
     /// view state and are not reflected here. Pure value work.
     static func displayedRows(
         for selection: SidebarSelection,
         in projects: [ProjectTasks],
         stackProjects: [ProjectTasks],
-        showBacklog: Bool
+        showBacklog: Bool,
+        showCompleted: Bool
     ) -> [TaskRow] {
         func projectRows(_ project: ProjectTasks) -> [TaskRow] {
             showBacklog ? activeRows(project) + backlogRows(project) : activeRows(project)
@@ -1015,7 +1019,8 @@ enum BrowserViewModel {
         case .smart(let view):
             return rows(in: projects, matching: view)
         case .project(let path):
-            return projects.first { $0.projectPath == path }.map(projectRows) ?? []
+            guard let project = projects.first(where: { $0.projectPath == path }) else { return [] }
+            return showCompleted ? projectRows(project) + completedRows(project) : projectRows(project)
         case .allProjects:
             return stackProjects.flatMap(projectRows)
         }

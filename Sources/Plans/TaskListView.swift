@@ -325,6 +325,20 @@ struct TaskListView: View {
             .fixedSize()
             .foregroundStyle(store.showBacklog ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
             .help("Show or hide backlogged (deferred) plans")
+            // The persisted `store.showCompleted`, scoped to this single-project
+            // list: it appends the project's completed plans below the rest.
+            Toggle(isOn: $store.showCompleted) {
+                Label(TaskStatus.completed.filterLabel,
+                      systemImage: store.showCompleted
+                          ? TaskStatus.completed.symbolName
+                          : "checkmark.circle")
+                    .labelStyle(.titleAndIcon)
+            }
+            .toggleStyle(.button)
+            .buttonStyle(.borderless)
+            .fixedSize()
+            .foregroundStyle(store.showCompleted ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+            .help("Show or hide completed plans")
             TaskTypeFilterMenu(selection: $typeFilter)
             ProjectStatusBadges(project: project)
         }

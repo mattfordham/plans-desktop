@@ -841,14 +841,70 @@ final class BrowserWindowTests: XCTestCase {
         _ selection: SidebarSelection,
         _ projects: [ProjectTasks],
         stackProjects: [ProjectTasks]? = nil,
-        showBacklog: Bool = false
+        showBacklog: Bool = false,
+        showCompleted: Bool = false
     ) -> [TaskRow.ID] {
         BrowserViewModel.displayedRows(
             for: selection,
             in: projects,
             stackProjects: stackProjects ?? projects,
-            showBacklog: showBacklog
+            showBacklog: showBacklog,
+            showCompleted: showCompleted
         ).map(\.id)
+    }
+
+    /// A project with active, backlogged, and completed plans. `tasks` holds every
+    /// parsed task (the source `completedRows` scans).
+    private func completedFixture() -> [ProjectTasks] {
+        let active = makeTask(id: "001", status: .inProgress)
+        let backlogged = makeTask(id: "050", status: .pending)
+        let done = makeTask(id: "090", status: .completed)
+        return [
+            makeProject(
+                path: "/proj1",
+                name: "proj1",
+                tasks: [active, backlogged, done],
+                activeTasks: [active],
+                backloggedTasks: [backlogged]
+            ),
+        ]
+    }
+
+    /// A project list includes its completed rows only while they are shown,
+    /// after the active and backlog rows.
+    func testDisplayedRowsForProjectIncludesCompletedWhenShown() {
+        let projects = completedFixture()
+        XCTAssertEqual(
+            displayedIDs(.project("/proj1"), projects, showCompleted: true),
+            ["/proj1/001", "/proj1/090"]
+        )
+        XCTAssertEqual(
+            displayedIDs(.project("/proj1"), projects, showBacklog: true, showCompleted: true),
+            ["/proj1/001", "/proj1/050", "/proj1/090"]
+        )
+    }
+
+    func testDisplayedRowsForProjectExcludesCompletedWhenHidden() {
+        let projects = completedFixture()
+        XCTAssertEqual(displayedIDs(.project("/proj1"), projects), ["/proj1/001"])
+        XCTAssertEqual(
+            displayedIDs(.project("/proj1"), projects, showBacklog: true),
+            ["/proj1/001", "/proj1/050"]
+        )
+    }
+
+    /// The completed toggle is scoped to the single-project list: the
+    /// all-projects card stack never lists completed rows.
+    func testDisplayedRowsForAllProjectsNeverIncludesCompleted() {
+        let projects = completedFixture()
+        XCTAssertEqual(
+            displayedIDs(.allProjects, projects, showCompleted: true),
+            ["/proj1/001"]
+        )
+        XCTAssertEqual(
+            displayedIDs(.allProjects, projects, showBacklog: true, showCompleted: true),
+            ["/proj1/001", "/proj1/050"]
+        )
     }
 
     /// A smart view displays exactly that view's cross-project rows.
@@ -899,7 +955,8 @@ final class BrowserWindowTests: XCTestCase {
         BrowserViewModel.validSelection(
             id,
             visibleIn: BrowserViewModel.displayedRows(
-                for: selection, in: projects, stackProjects: projects, showBacklog: showBacklog
+                for: selection, in: projects, stackProjects: projects,
+                showBacklog: showBacklog, showCompleted: false
             )
         )
     }

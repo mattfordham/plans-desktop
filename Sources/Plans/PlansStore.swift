@@ -228,6 +228,15 @@ final class PlansStore {
         didSet { defaults.set(showBacklog, forKey: Self.showBacklogKey) }
     }
 
+    /// Whether the single-project list also shows the project's completed plans.
+    /// Defaults OFF so the list stays focused on outstanding work. Scoped to the
+    /// single-project view only — the All Projects stack and project cards never
+    /// list completed plans. Persisted on every set; NEVER written to `.plans/` —
+    /// UserDefaults is the only persistence sink.
+    var showCompleted: Bool = false {
+        didSet { defaults.set(showCompleted, forKey: Self.showCompletedKey) }
+    }
+
     /// Whether branch-mode projects are synced in the background (on the poll
     /// cadence and after a run in the project finishes). Defaults ON. A manual
     /// `syncNow(projectPath:)` works either way. Persisted on every set.
@@ -277,6 +286,9 @@ final class PlansStore {
 
     /// UserDefaults key for the persisted show-backlog flag (#077).
     private static let showBacklogKey = "showBacklog"
+
+    /// UserDefaults key for the persisted show-completed flag.
+    private static let showCompletedKey = "showCompleted"
 
     /// UserDefaults key for the persisted auto-sync flag.
     private static let autoSyncKey = "autoSyncPlans"
@@ -521,6 +533,8 @@ final class PlansStore {
         // for a missing key, so the default is correctly OFF. Assigning the
         // backing field avoids the `didSet` re-persisting the just-read value.
         _showBacklog = defaults.bool(forKey: Self.showBacklogKey)
+        // Show-completed likewise defaults OFF for a missing key.
+        _showCompleted = defaults.bool(forKey: Self.showCompletedKey)
         // Auto-sync defaults ON, so a missing key must not read as `false`.
         _autoSyncEnabled = defaults.object(forKey: Self.autoSyncKey) as? Bool ?? true
         // Load persisted browser selection (#094): decode the stored string,

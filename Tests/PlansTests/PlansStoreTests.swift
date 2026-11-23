@@ -1385,6 +1385,27 @@ final class PlansStoreTests: XCTestCase {
         XCTAssertTrue(reloaded.showBacklog)
     }
 
+    // MARK: - Show completed (persisted to injected UserDefaults)
+
+    func testShowCompletedDefaultsToFalse() throws {
+        let reader = try makeReader(projectPaths: [])
+        let store = PlansStore(registryReader: reader, defaults: makeDefaults())
+
+        XCTAssertFalse(store.showCompleted)
+    }
+
+    func testSettingShowCompletedPersistsAcrossStoreInstances() throws {
+        let reader = try makeReader(projectPaths: [])
+        let defaults = makeDefaults()
+
+        let store = PlansStore(registryReader: reader, defaults: defaults)
+        store.showCompleted = true
+
+        // A fresh store over the SAME defaults reads the saved flag back.
+        let reloaded = PlansStore(registryReader: reader, defaults: defaults)
+        XCTAssertTrue(reloaded.showCompleted)
+    }
+
     // MARK: - Starred project paths (#035, persisted to injected UserDefaults)
 
     func testStarredProjectPathsDefaultToEmpty() throws {
