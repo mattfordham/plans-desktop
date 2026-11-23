@@ -389,11 +389,26 @@ struct TaskListView: View {
         return BrowserViewModel.groupRows(sorted, by: store.taskGroup)
     }
 
-    /// One titled section: its header label plus its `TaskListRow`s, each indexed
+    /// One titled section: its header band plus its `TaskListRow`s, each indexed
     /// from zero within the section so zebra parity is section-local.
-    @ViewBuilder
+    ///
+    /// Emitted as a `Section` so that, inside the enclosing `LazyVStack`, the
+    /// header and EACH row are separate lazy children. Wrapping them in a plain
+    /// container instead would make a whole section one lazy child, building
+    /// every row of a large section (thousands of completed plans) eagerly.
+    /// Headers are not pinned (the `LazyVStack` sets no `pinnedViews`).
     private func sectionView(title: String, rows: [TaskRow]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        Section {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                TaskListRow(
+                    row: row,
+                    index: index,
+                    showsProjectLabel: showsProjectLabel,
+                    onOpenDetail: onOpenDetail,
+                    isSelected: selectedRowID == row.id
+                )
+            }
+        } header: {
             // #105: a full-width header band — the project card's surface and a
             // bottom separator — so each group reads as distinct from the rows
             // instead of a muted caption floating on the same background. The
@@ -411,18 +426,6 @@ struct TaskListView: View {
                 Spacer(minLength: 0)
             }
             .modifier(SectionHeaderBand())
-
-            VStack(spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                    TaskListRow(
-                        row: row,
-                        index: index,
-                        showsProjectLabel: showsProjectLabel,
-                        onOpenDetail: onOpenDetail,
-                        isSelected: selectedRowID == row.id
-                    )
-                }
-            }
         }
     }
 }

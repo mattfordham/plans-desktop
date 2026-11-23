@@ -1470,22 +1470,31 @@ enum BrowserViewModel {
     /// `.project` by `projectName` ascending; `.staleness` by `taskStalenessDate`
     /// NEWEST first with dateless rows LAST. Pure value work — no I/O, no SwiftUI.
     static func sortRows(_ rows: [TaskRow], by sort: TaskSort) -> [TaskRow] {
-        rows.enumerated().sorted { lhs, rhs in
-            switch sort {
-            case .status:
+        switch sort {
+        case .status:
+            return rows.enumerated().sorted { lhs, rhs in
                 let l = lhs.element.task.status?.activePriority ?? -1
                 let r = rhs.element.task.status?.activePriority ?? -1
                 if l != r { return l > r }
                 return lhs.offset < rhs.offset
-            case .project:
+            }
+            .map(\.element)
+        case .project:
+            return rows.enumerated().sorted { lhs, rhs in
                 let l = lhs.element.projectName
                 let r = rhs.element.projectName
                 if l != r { return l < r }
                 return lhs.offset < rhs.offset
-            case .staleness:
-                let lDate = taskStalenessDate(lhs.element.task)
-                let rDate = taskStalenessDate(rhs.element.task)
-                switch (lDate, rDate) {
+            }
+            .map(\.element)
+        case .staleness:
+            // Resolve each row's date ONCE up front: `taskStalenessDate` may run a
+            // `DateFormatter` parse, which is far too costly to repeat inside the
+            // comparator for every comparison on a list of thousands of rows.
+            let keyed = rows.enumerated().map { (offset: $0.offset, row: $0.element,
+                                                 date: taskStalenessDate($0.element.task)) }
+            return keyed.sorted { lhs, rhs in
+                switch (lhs.date, rhs.date) {
                 case let (l?, r?):
                     if l != r { return l > r }   // newest first
                     return lhs.offset < rhs.offset
@@ -1497,8 +1506,8 @@ enum BrowserViewModel {
                     return lhs.offset < rhs.offset
                 }
             }
+            .map(\.row)
         }
-        .map(\.element)
     }
 
     /// Groups `rows` into titled sections by `group` (#094). `.status` collapses
