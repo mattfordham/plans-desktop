@@ -434,6 +434,7 @@ Elements to parse:
   |-------|----------|-------|
   | `**ID:**` | yes | The id (3+ digits); matches the filename prefix. |
   | `**Created:**` | usually | A timestamp (ISO-ish, e.g. `2026-04-13T00:00`). Use as a fallback staleness signal. |
+  | `**Completed:**` | optional | Set by `plan-complete`; the completion timestamp (same format as `**Created:**`, e.g. `2026-11-21T10:33`). Used to order completed plans newest-first. |
   | `**Type:**` | usually | One of the type vocabulary (§5.4). |
   | `**Status:**` | usually | One of the status vocabulary (§5.4). |
   | `**Branch:**` | optional | Git branch name, when the task uses one. |

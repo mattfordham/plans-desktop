@@ -938,8 +938,9 @@ enum BrowserViewModel {
         if let backlog = projects.flatMap({ backlogRows($0) }).first(where: { $0.id == id }) {
             return backlog
         }
+        // A lookup needs no ordering, so scan the unsorted completed rows.
         return projects
-            .flatMap { completedRows($0) }
+            .flatMap { unsortedCompletedRows($0) }
             .first { $0.id == id }
     }
 
@@ -1083,9 +1084,16 @@ enum BrowserViewModel {
     /// Maps the project's completed tasks (filtered from `project.tasks`, NOT
     /// `activeRows`, which drops `.completed`) into `TaskRow`s carrying the
     /// owning project identity — mirroring `backlogRows(_:)`/`activeRows(_:)`.
-    /// Preserves `TaskParser`'s order (no re-sort) and performs no I/O or
-    /// SwiftUI work. Consumed by the `.completed` smart-view lens.
+    /// Ordered most recently completed first (see `sortNewestCompletedFirst`).
+    /// Performs no I/O or SwiftUI work. Consumed by the `.completed` smart-view
+    /// lens and the single-project Completed toggle.
     static func completedRows(_ project: ProjectTasks) -> [TaskRow] {
+        sortNewestCompletedFirst(unsortedCompletedRows(project))
+    }
+
+    /// A project's completed rows in parser (filename) order — for lookups that
+    /// don't need the newest-first order and shouldn't pay for the sort.
+    private static func unsortedCompletedRows(_ project: ProjectTasks) -> [TaskRow] {
         project.tasks.filter { $0.status == .completed }.map { task in
             TaskRow(
                 projectPath: project.projectPath,
@@ -1093,6 +1101,41 @@ enum BrowserViewModel {
                 task: task
             )
         }
+    }
+
+    /// When a completed plan was finished: its `**Completed:**` stamp (parsed like
+    /// `**Created:**`), else the plan file's modification time. `nil` when neither
+    /// yields a date. Pure value work.
+    static func completionDate(_ task: Task) -> Date? {
+        if let stamp = parseTimestamp(task.completed) { return stamp }
+        return task.modified.map { Date(timeIntervalSinceReferenceDate: $0) }
+    }
+
+    /// Orders completed rows most recently completed first by `completionDate`,
+    /// with dateless rows last and ties (including among dateless rows) broken
+    /// by id, highest first (`TaskParser.idPrecedes` order). Each row's date is
+    /// resolved once, outside the comparator. Used for a single project's rows
+    /// AND for the flattened cross-project list, so the Completed smart view is
+    /// one global newest-first order. Pure value work.
+    static func sortNewestCompletedFirst(_ rows: [TaskRow]) -> [TaskRow] {
+        let keyed = rows.enumerated().map { (offset: $0.offset, row: $0.element,
+                                             date: completionDate($0.element.task)) }
+        return keyed.sorted { lhs, rhs in
+            switch (lhs.date, rhs.date) {
+            case let (l?, r?) where l != r:
+                return l > r                     // newest first
+            case (.some, .none):
+                return true                      // dated before dateless
+            case (.none, .some):
+                return false
+            default:
+                let l = lhs.row.task.id
+                let r = rhs.row.task.id
+                if l != r { return TaskParser.idPrecedes(r, l) }   // highest id first
+                return lhs.offset < rhs.offset
+            }
+        }
+        .map(\.row)
     }
 
     /// The clickable plan rows for ONE project's card (the "All projects" stack),
@@ -1337,13 +1380,16 @@ enum BrowserViewModel {
     /// status/blocked/failed lenses it filters over each project's `activeRows`;
     /// `.all` returns every active row; `.backlog` collects `backlogRows`.
     /// Project order is preserved, and within a project
-    /// the parser's row order is preserved. Pure value work — no I/O, no SwiftUI.
+    /// the parser's row order is preserved — except `.completed`, which is one
+    /// global most-recently-completed-first order across all projects
+    /// (`sortNewestCompletedFirst`). Pure value work — no I/O, no SwiftUI.
     static func rows(in projects: [ProjectTasks], matching view: SmartView) -> [TaskRow] {
         switch view {
         case .backlog:
             return projects.flatMap { backlogRows($0) }
         case .completed:
-            return projects.flatMap { completedRows($0) }
+            // One global newest-first order across projects, not per-project runs.
+            return sortNewestCompletedFirst(projects.flatMap { unsortedCompletedRows($0) })
         case .inProgress:
             return projects.flatMap { activeRows($0) }
                 .filter { $0.task.status == .inProgress }
@@ -1464,10 +1510,17 @@ enum BrowserViewModel {
         if let modified = task.modified {
             return Date(timeIntervalSinceReferenceDate: modified)
         }
-        guard let created = task.created?.trimmingCharacters(in: .whitespaces),
-              !created.isEmpty else { return nil }
-        if let date = createdMinuteFormatter.date(from: created) { return date }
-        return createdDateFormatter.date(from: created)
+        return parseTimestamp(task.created)
+    }
+
+    /// Parses a plan-file header timestamp (`**Created:**` / `**Completed:**`):
+    /// minute-precision `yyyy-MM-dd'T'HH:mm`, else date-only `yyyy-MM-dd`. `nil`
+    /// for a missing, blank, or unparseable value.
+    private static func parseTimestamp(_ raw: String?) -> Date? {
+        guard let value = raw?.trimmingCharacters(in: .whitespaces),
+              !value.isEmpty else { return nil }
+        if let date = createdMinuteFormatter.date(from: value) { return date }
+        return createdDateFormatter.date(from: value)
     }
 
     /// Orders `rows` by `sort` (#094), STABLY (enumerate for a stable secondary

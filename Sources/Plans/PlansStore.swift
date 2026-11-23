@@ -916,6 +916,7 @@ final class PlansStore {
                 type: task.type,
                 status: task.status,
                 created: task.created,
+                completed: task.completed,
                 branch: task.branch,
                 isKeptWorktree: task.isKeptWorktree,
                 worktreePath: task.worktreePath,

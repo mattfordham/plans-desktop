@@ -133,6 +133,11 @@ struct Task: Equatable {
     /// to a later task). `nil` when absent.
     let created: String?
 
+    /// The raw `**Completed:**` value — the completion timestamp `plan-complete`
+    /// writes (e.g. `2026-11-21T10:33`), kept as a `String` like `created`. `nil`
+    /// when absent (always so for plans that are not completed).
+    let completed: String?
+
     /// The raw `**Branch:**` value. `nil` when absent.
     let branch: String?
 
@@ -212,6 +217,7 @@ struct Task: Equatable {
         type: TaskType?,
         status: TaskStatus?,
         created: String?,
+        completed: String? = nil,
         branch: String?,
         isKeptWorktree: Bool,
         worktreePath: String? = nil,
@@ -229,6 +235,7 @@ struct Task: Equatable {
         self.type = type
         self.status = status
         self.created = created
+        self.completed = completed
         self.branch = branch
         self.isKeptWorktree = isKeptWorktree
         self.worktreePath = worktreePath
@@ -249,8 +256,9 @@ struct Task: Equatable {
     /// This `==` is load-bearing: it gates whether a reload PUBLISHES a new
     /// `projects` value, so a field omitted here would cause a real on-disk
     /// change to be silently dropped from both surfaces. Every one of the
-    /// fifteen stored properties is therefore compared, in declaration order:
-    /// `id`, `title`, `type`, `status`, `created`, `branch`, `isKeptWorktree`,
+    /// stored properties is therefore compared, in declaration order:
+    /// `id`, `title`, `type`, `status`, `created`, `completed`, `branch`,
+    /// `isKeptWorktree`, `worktreePath`,
     /// `blockedBy`, `sections`, `howProgress` (both tuple elements), `isBlocked`,
     /// `failure`, `isCompletedDir`, `isBacklogged`, `modified`. If a property is
     /// ever ADDED to `Task`, it MUST be added here too. `modified` is compared
@@ -263,6 +271,7 @@ struct Task: Equatable {
             && lhs.type == rhs.type
             && lhs.status == rhs.status
             && lhs.created == rhs.created
+            && lhs.completed == rhs.completed
             && lhs.branch == rhs.branch
             && lhs.isKeptWorktree == rhs.isKeptWorktree
             && lhs.worktreePath == rhs.worktreePath
@@ -724,6 +733,7 @@ struct TaskParser {
             type: task.type,
             status: task.status,
             created: task.created,
+            completed: task.completed,
             branch: task.branch,
             isKeptWorktree: task.isKeptWorktree,
             worktreePath: task.worktreePath,
@@ -819,6 +829,7 @@ struct TaskParser {
 
         // Bold frontmatter (§5.3), each anchored to the start of a line.
         let createdRaw = Self.frontmatterValue(field: "Created", lines: lines)
+        let completedRaw = Self.frontmatterValue(field: "Completed", lines: lines)
         let typeRaw = Self.frontmatterValue(field: "Type", lines: lines)
         let statusRaw = Self.frontmatterValue(field: "Status", lines: lines)
         let branchRaw = Self.frontmatterValue(field: "Branch", lines: lines)
@@ -854,6 +865,7 @@ struct TaskParser {
             type: type,
             status: status,
             created: createdRaw,
+            completed: completedRaw,
             branch: branchRaw,
             isKeptWorktree: isKeptWorktree,
             worktreePath: worktreePath,

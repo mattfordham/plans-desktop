@@ -116,6 +116,51 @@ final class TaskParserTests: XCTestCase {
         XCTAssertTrue(task.isKeptWorktree)
     }
 
+    func testCompletedTimestampParsedFromFrontmatter() {
+        let text = """
+        # Done
+
+        **ID:** 130
+        **Created:** 2026-11-20T09:00
+        **Completed:** 2026-11-21T10:33
+        **Status:** completed
+        """
+        let task = TaskParser().parse(filename: "130-x.md", text: text, isCompletedDir: true)
+        XCTAssertEqual(task.completed, "2026-11-21T10:33")
+        XCTAssertEqual(task.created, "2026-11-20T09:00")
+    }
+
+    func testCompletedTimestampNilWhenAbsent() {
+        let task = TaskParser().parse(filename: "130-x.md", text: "# Done", isCompletedDir: true)
+        XCTAssertNil(task.completed)
+    }
+
+    /// `completed` takes part in equality, so a changed completion stamp on disk
+    /// is published rather than dropped by the reload's equality gate.
+    func testTasksDifferingOnlyInCompletedAreNotEqual() {
+        let parser = TaskParser()
+        let a = parser.parse(filename: "130-x.md",
+                             text: "# Done\n\n**Completed:** 2026-11-21T10:33",
+                             isCompletedDir: true)
+        let b = parser.parse(filename: "130-x.md",
+                             text: "# Done\n\n**Completed:** 2026-11-22T08:00",
+                             isCompletedDir: true)
+        XCTAssertNotEqual(a, b)
+    }
+
+    /// Project assembly (which rebuilds each task to resolve blocking) keeps the
+    /// parsed completion stamp.
+    func testParseProjectPreservesCompletedTimestamp() throws {
+        try writeTaskFile(
+            filename: "001-a.md",
+            text: "# A\n\n**Completed:** 2026-11-21T10:33",
+            in: "completed"
+        )
+        let project = TaskParser().parseProject(at: tempDir.path)
+        let task = try XCTUnwrap(project.tasks.first { $0.id == "001" })
+        XCTAssertEqual(task.completed, "2026-11-21T10:33")
+    }
+
     func testKeptWorktreeTrueWhenWorktreeFieldPresent() {
         let text = """
         # Title

@@ -19,7 +19,8 @@ final class BrowserWindowTests: XCTestCase {
         isKeptWorktree: Bool = false,
         failure: TaskFailure? = nil,
         modified: TimeInterval? = nil,
-        created: String? = nil
+        created: String? = nil,
+        completed: String? = nil
     ) -> Task {
         Task(
             id: id,
@@ -27,6 +28,7 @@ final class BrowserWindowTests: XCTestCase {
             type: type,
             status: status,
             created: created,
+            completed: completed,
             branch: nil,
             isKeptWorktree: isKeptWorktree,
             blockedBy: [],
@@ -1600,18 +1602,99 @@ final class BrowserWindowTests: XCTestCase {
         XCTAssertEqual(rows.map(\.id), ["/a/009", "/b/010"])
     }
 
+    /// The Completed smart view lists every project's completed plans in ONE
+    /// global newest-first order, interleaving projects rather than grouping
+    /// them in project order.
     func testSmartViewCompletedRowsAcrossProjects() {
         let a = makeProject(
             path: "/a", name: "A",
-            tasks: [makeTask(id: "001", status: .completed),
-                    makeTask(id: "002", status: .inProgress)]
+            tasks: [makeTask(id: "001", status: .completed, completed: "2026-11-01T09:00"),
+                    makeTask(id: "002", status: .inProgress),
+                    makeTask(id: "004", status: .completed, completed: "2026-11-10T09:00")]
         )
         let b = makeProject(
             path: "/b", name: "B",
-            tasks: [makeTask(id: "003", status: .completed)]
+            tasks: [makeTask(id: "003", status: .completed, completed: "2026-11-05T09:00")]
         )
         let rows = BrowserViewModel.rows(in: [a, b], matching: .completed)
-        XCTAssertEqual(rows.map(\.id), ["/a/001", "/b/003"])
+        XCTAssertEqual(rows.map(\.id), ["/a/004", "/b/003", "/a/001"])
+    }
+
+    /// A project's completed rows are newest-first by completion stamp, not in
+    /// filename order; a date-only stamp parses too.
+    func testCompletedRowsNewestFirstWithinProject() {
+        let a = makeProject(
+            path: "/a", name: "A",
+            tasks: [makeTask(id: "001", status: .completed, completed: "2026-11-01T09:00"),
+                    makeTask(id: "002", status: .completed, completed: "2026-11-21"),
+                    makeTask(id: "003", status: .completed, completed: "2026-11-07T11:48")]
+        )
+        XCTAssertEqual(BrowserViewModel.completedRows(a).map(\.id),
+                       ["/a/002", "/a/003", "/a/001"])
+    }
+
+    /// With no (or an unparseable) completion stamp, a row falls back to the
+    /// file's modification time.
+    func testCompletedRowsFallBackToModified() throws {
+        let stamp = "2026-11-10T12:00"
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm"
+        let stampDate = try XCTUnwrap(formatter.date(from: stamp))
+        let dayAfter = stampDate.addingTimeInterval(86_400).timeIntervalSinceReferenceDate
+        let dayBefore = stampDate.addingTimeInterval(-86_400).timeIntervalSinceReferenceDate
+        let a = makeProject(
+            path: "/a", name: "A",
+            tasks: [makeTask(id: "001", status: .completed, modified: dayBefore),
+                    makeTask(id: "002", status: .completed, completed: stamp),
+                    makeTask(id: "003", status: .completed, modified: dayAfter,
+                             completed: "not-a-date")]
+        )
+        XCTAssertEqual(BrowserViewModel.completedRows(a).map(\.id),
+                       ["/a/003", "/a/002", "/a/001"])
+    }
+
+    /// The completion stamp wins over the modification time when both exist.
+    func testCompletedRowsPreferCompletedStampOverModified() throws {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm"
+        let late = try XCTUnwrap(formatter.date(from: "2026-11-20T00:00"))
+            .timeIntervalSinceReferenceDate
+        let a = makeProject(
+            path: "/a", name: "A",
+            tasks: [makeTask(id: "001", status: .completed, modified: late,
+                             completed: "2026-11-01T00:00"),
+                    makeTask(id: "002", status: .completed, completed: "2026-11-10T00:00")]
+        )
+        XCTAssertEqual(BrowserViewModel.completedRows(a).map(\.id), ["/a/002", "/a/001"])
+    }
+
+    /// Rows with no usable date at all sort after every dated row.
+    func testCompletedRowsDatelessLast() {
+        let a = makeProject(
+            path: "/a", name: "A",
+            tasks: [makeTask(id: "009", status: .completed),
+                    makeTask(id: "001", status: .completed, completed: "2026-11-01T09:00"),
+                    makeTask(id: "002", status: .completed, completed: "2026-11-02T09:00")]
+        )
+        XCTAssertEqual(BrowserViewModel.completedRows(a).map(\.id),
+                       ["/a/002", "/a/001", "/a/009"])
+    }
+
+    /// Equal dates (and dateless rows among themselves) break ties by id,
+    /// highest id first, using numeric id order rather than string order.
+    func testCompletedRowsTieBreakByIdDescending() {
+        let a = makeProject(
+            path: "/a", name: "A",
+            tasks: [makeTask(id: "099", status: .completed, completed: "2026-11-01T09:00"),
+                    makeTask(id: "1000", status: .completed, completed: "2026-11-01T09:00"),
+                    makeTask(id: "100", status: .completed, completed: "2026-11-01T09:00"),
+                    makeTask(id: "005", status: .completed),
+                    makeTask(id: "007", status: .completed)]
+        )
+        XCTAssertEqual(BrowserViewModel.completedRows(a).map(\.id),
+                       ["/a/1000", "/a/100", "/a/099", "/a/007", "/a/005"])
     }
 
     func testSmartViewLabelsAndVocabulary() {
