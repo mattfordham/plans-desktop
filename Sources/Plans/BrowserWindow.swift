@@ -564,6 +564,26 @@ struct TaskRow: Identifiable {
     /// same task id appears across multiple projects.
     var id: String { projectPath + "/" + task.id }
 
+    /// A STATUS-AWARE identity for the grouped task list's inner `ForEach` (#132).
+    ///
+    /// The grouped list renders each status group as a `Section` inside one
+    /// `LazyVStack`, which flattens every header + row into a single linear lazy
+    /// child stream — a `Section` does NOT scope row identity under a per-section
+    /// container. So when a task's status changes and it moves from one group to
+    /// another, a status-INDEPENDENT key (the stable `id`) lets SwiftUI match a
+    /// row already realized elsewhere and reuse it WITHOUT re-evaluating `row`,
+    /// leaving its status glyph stale until the whole list is torn down.
+    ///
+    /// Keying the list on `listIdentity` fixes that: it folds in exactly the
+    /// fields that drive `indicator` (`task.status`, `task.isBlocked`, and whether
+    /// a run-failure overlay is present), so any status change yields a fresh
+    /// identity and SwiftUI rebuilds the row with the correct icon. The stable
+    /// `id` stays unchanged and remains the key for detail-column selection and
+    /// per-row state — only the list's diffing key is status-aware.
+    var listIdentity: String {
+        "\(id)#\(task.status.map(\.rawValue) ?? "-")#\(task.isBlocked ? "b" : "-")#\(task.failure != nil ? "f" : "-")"
+    }
+
     /// Convenience passthroughs for the row UI.
     var type: TaskType? { task.type }
     var title: String? { task.title }

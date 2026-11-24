@@ -231,6 +231,52 @@ final class BrowserWindowTests: XCTestCase {
         XCTAssertEqual(pathIdentityKey(before), pathIdentityKey(after))
     }
 
+    // MARK: - TaskRow.listIdentity (#132)
+
+    /// The grouped task list keys its inner `ForEach` on `TaskRow.listIdentity`,
+    /// which MUST change when a task's status changes. A status change moves the
+    /// row from one `Section` to another inside the single flattened `LazyVStack`;
+    /// a status-independent key would let SwiftUI reuse the already-realized row
+    /// elsewhere and leave its status glyph stale (the #132 bug). Two rows for the
+    /// same project + task id but different statuses therefore have DIFFERENT
+    /// `listIdentity`.
+    func testListIdentityChangesWhenStatusChanges() {
+        let inProgress = TaskRow(projectPath: "/proj1", projectName: "proj1",
+                                 task: makeTask(id: "001", status: .inProgress))
+        let review = TaskRow(projectPath: "/proj1", projectName: "proj1",
+                             task: makeTask(id: "001", status: .review))
+        XCTAssertNotEqual(inProgress.listIdentity, review.listIdentity)
+    }
+
+    /// `listIdentity` also tracks the other status-affecting fields that drive the
+    /// row's indicator glyph: becoming blocked, or gaining a run-failure overlay,
+    /// each yields a fresh identity so the glyph rebuilds.
+    func testListIdentityChangesWhenBlockedOrFailedChanges() {
+        let base = TaskRow(projectPath: "/proj1", projectName: "proj1",
+                           task: makeTask(id: "001", status: .inProgress))
+        let blocked = TaskRow(projectPath: "/proj1", projectName: "proj1",
+                              task: makeTask(id: "001", status: .inProgress, isBlocked: true))
+        let failed = TaskRow(
+            projectPath: "/proj1", projectName: "proj1",
+            task: makeTask(id: "001", status: .inProgress,
+                           failure: TaskFailure(classification: .error, errorMessage: "boom",
+                                                stopReason: nil, timestamp: "2026-01-01T00:00:00Z"))
+        )
+        XCTAssertNotEqual(base.listIdentity, blocked.listIdentity)
+        XCTAssertNotEqual(base.listIdentity, failed.listIdentity)
+    }
+
+    /// The STABLE `id` (used for detail-column selection and state persistence) is
+    /// status-independent, so it is UNCHANGED across a status change. Only
+    /// `listIdentity` moves; selection keyed on `id` survives a re-group.
+    func testStableIdUnchangedWhenStatusChanges() {
+        let inProgress = TaskRow(projectPath: "/proj1", projectName: "proj1",
+                                 task: makeTask(id: "001", status: .inProgress))
+        let review = TaskRow(projectPath: "/proj1", projectName: "proj1",
+                             task: makeTask(id: "001", status: .review))
+        XCTAssertEqual(inProgress.id, review.id)
+    }
+
     /// Adding a project changes the path-identity key — a genuine project-set
     /// change that MUST refresh the picker snapshot.
     func testPathIdentityKeyChangesWhenProjectAdded() {

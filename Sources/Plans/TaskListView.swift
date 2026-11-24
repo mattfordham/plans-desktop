@@ -413,7 +413,13 @@ struct TaskListView: View {
     /// Headers are not pinned (the `LazyVStack` sets no `pinnedViews`).
     private func sectionView(title: String, rows: [TaskRow]) -> some View {
         Section {
-            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+            // #132: key on the STATUS-AWARE `listIdentity`, not the stable `id`.
+            // A `Section` inside the enclosing `LazyVStack` flattens its rows into
+            // one lazy child stream, so a status change (which moves a row between
+            // sections) must change the diffing key or SwiftUI reuses a stale,
+            // already-realized row and its status glyph never refreshes. Selection
+            // still keys on the stable `row.id` below.
+            ForEach(Array(rows.enumerated()), id: \.element.listIdentity) { index, row in
                 TaskListRow(
                     row: row,
                     index: index,
