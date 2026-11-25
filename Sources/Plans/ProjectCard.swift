@@ -600,12 +600,21 @@ struct ProjectCard: View {
                 .imageScale(.large)
                 .foregroundStyle(indicator.color)
                 .frame(width: ProjectCard.rowColumns.statusWidth, alignment: .center)
-                // #079: when the latest run for this plan failed, the indicator is
-                // already the red alarm glyph (via `row.indicator`'s `isFailed`);
-                // add a tooltip surfacing the classification + error message so a
-                // hover explains WHY it is red — mirrors the `captureRow` failed
-                // help-tooltip pattern.
-                .help(ProjectCard.failureTooltip(for: row.task.failure) ?? "")
+                // #079/#135: when blocked, the tooltip names the unmet blocker(s);
+                // else, when the latest run failed, the indicator is already the red
+                // alarm glyph (via `row.indicator`'s `isFailed`) and the tooltip
+                // surfaces the classification + error message so a hover explains WHY
+                // it is red. The blocked → failure → empty precedence mirrors
+                // `TaskStatusIndicator`; the string selection is the pure
+                // `rowStatusTooltip`. `project` is in scope here, so the blocker
+                // (id, title) pairs resolve directly.
+                .help(TaskStatusIndicator.rowStatusTooltip(
+                    blockedLabel: row.task.isBlocked
+                        ? TaskStatusIndicator.blockedByLabel(
+                            BrowserViewModel.blockers(for: row.task, in: project))
+                        : nil,
+                    failureTooltip: ProjectCard.failureTooltip(for: row.task.failure)
+                ))
                 .modifier(OpenDetailOnTap(row: row, onOpenDetail: onOpenDetail))
 
             Text(row.task.id)

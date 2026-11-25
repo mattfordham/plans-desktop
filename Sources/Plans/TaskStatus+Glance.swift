@@ -152,6 +152,36 @@ struct TaskStatusIndicator: Equatable {
     /// (secondary) next to review-state rows so it reads as chrome, not status.
     static let keptWorktreeSymbol = "house"
 
+    /// Builds the human-readable "Blocked by …" label from an ordered list of
+    /// blocker `(id, title)` pairs (#135). Each entry renders as `#id — Title`
+    /// when `title` is present and non-blank, else as the bare `#id`; the
+    /// entries are comma-joined and prefixed with `Blocked by `. Returns `nil`
+    /// for an empty list so call sites render nothing. All blocked-label
+    /// literals live HERE — centralized vocabulary, never inline in views.
+    static func blockedByLabel(_ blockers: [(id: String, title: String?)]) -> String? {
+        guard !blockers.isEmpty else { return nil }
+        let parts = blockers.map { blocker -> String in
+            if let title = blocker.title,
+               !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return "#\(blocker.id) — \(title)"
+            }
+            return "#\(blocker.id)"
+        }
+        return "Blocked by " + parts.joined(separator: ", ")
+    }
+
+    /// Selects the status-icon hover tooltip for a plan ROW (#135), honoring the
+    /// same blocked → failed precedence as the indicator itself: a blocked task
+    /// shows its `blockedLabel` (built via `TaskStatusIndicator.blockedByLabel`),
+    /// else it falls back to the `failureTooltip` (via `ProjectCard.failureTooltip`),
+    /// else the empty string so `.help("")` shows no tooltip. Returning `""` (not
+    /// `nil`) matches the existing `.help(…?? "")` call sites. Pure, so the
+    /// precedence is unit-testable without the view, and keeps the blocked-string
+    /// vocabulary centralized here rather than inline in the row views.
+    static func rowStatusTooltip(blockedLabel: String?, failureTooltip: String?) -> String {
+        blockedLabel ?? failureTooltip ?? ""
+    }
+
     /// Builds the indicator for a task with the given `status`, honoring the
     /// precedence blocked → failed → status → neutral. `isBlocked` overrides
     /// everything (TUI behavior: `if (task.isBlocked) return …` is the first check

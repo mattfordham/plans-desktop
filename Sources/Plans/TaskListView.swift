@@ -72,9 +72,29 @@ struct TaskListRow: View {
     /// resting zebra stripe. Row-local (one per row view).
     @State private var hovering = false
 
+    /// #135: the shared store, read ONLY to resolve this row's owning
+    /// `ProjectTasks` by `row.projectPath` for the blocked-status tooltip. A
+    /// cross-project list row doesn't carry the full `ProjectTasks`, so the
+    /// unmet-blocker (id, title) pairs are resolved here on hover.
+    @Environment(PlansStore.self) private var store
+
     /// A fixed width for the project-label column so the status/id/type/title
     /// columns still line up across rows exactly as on a card.
     private var projectLabelWidth: CGFloat { 120 }
+
+    /// #135: the "Blocked by …" label for a blocked row, or `nil` when the row
+    /// isn't blocked, its project isn't in the snapshot, or it has no unmet
+    /// blocker. Resolves the owning `ProjectTasks` by `row.projectPath` and
+    /// defers all string construction to the centralized `blockedByLabel`.
+    private var blockedLabel: String? {
+        guard row.task.isBlocked,
+              let project = store.projects.first(where: {
+                  $0.projectPath == row.projectPath
+              }) else { return nil }
+        return TaskStatusIndicator.blockedByLabel(
+            BrowserViewModel.blockers(for: row.task, in: project)
+        )
+    }
 
     var body: some View {
         let indicator = row.indicator
@@ -99,7 +119,15 @@ struct TaskListRow: View {
                 .imageScale(.large)
                 .foregroundStyle(indicator.color)
                 .frame(width: ProjectCard.rowColumns.statusWidth, alignment: .center)
-                .help(ProjectCard.failureTooltip(for: row.task.failure) ?? "")
+                // #079/#135: blocked → failure → empty tooltip precedence, mirroring
+                // `TaskStatusIndicator` and the card row. When blocked, name the
+                // unmet blocker(s) by resolving this row's owning `ProjectTasks`
+                // from the store by `row.projectPath`; else fall back to the failure
+                // tooltip. String selection is the pure `rowStatusTooltip`.
+                .help(TaskStatusIndicator.rowStatusTooltip(
+                    blockedLabel: blockedLabel,
+                    failureTooltip: ProjectCard.failureTooltip(for: row.task.failure)
+                ))
                 .modifier(OpenDetailOnTap(row: row, onOpenDetail: onOpenDetail))
 
             Text(row.task.id)

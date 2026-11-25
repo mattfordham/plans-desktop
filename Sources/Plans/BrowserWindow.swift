@@ -964,6 +964,25 @@ enum BrowserViewModel {
             .first { $0.id == id }
     }
 
+    /// The UNMET blockers of `task` within its owning `project` (#135), as
+    /// ordered `(id, title)` pairs in `task.blockedBy` order. A blocker id whose
+    /// task in the project is under `completed/` (`isCompletedDir == true`) is
+    /// MET and excluded; each remaining id maps to the title of the matching
+    /// task in the project (`nil` when no task has that id). Pure value work —
+    /// no I/O, no SwiftUI — so it is unit-testable.
+    static func blockers(
+        for task: Task, in project: ProjectTasks
+    ) -> [(id: String, title: String?)] {
+        let completedIds = Set(
+            project.tasks.filter { $0.isCompletedDir }.map(\.id)
+        )
+        return task.blockedBy
+            .filter { !completedIds.contains($0) }
+            .map { id in
+                (id: id, title: project.tasks.first { $0.id == id }?.title)
+            }
+    }
+
     /// The detail-column selection after a store refresh: `id` unchanged while
     /// `resolveRow` still finds it (active, backlog, OR completed), else `nil` —
     /// the plan was deleted, or its project disappeared. A `nil` selection stays

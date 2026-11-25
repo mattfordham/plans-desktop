@@ -17,6 +17,8 @@ final class BrowserWindowTests: XCTestCase {
         status: TaskStatus? = nil,
         isBlocked: Bool = false,
         isKeptWorktree: Bool = false,
+        blockedBy: [String] = [],
+        isCompletedDir: Bool = false,
         failure: TaskFailure? = nil,
         modified: TimeInterval? = nil,
         created: String? = nil,
@@ -31,11 +33,11 @@ final class BrowserWindowTests: XCTestCase {
             completed: completed,
             branch: nil,
             isKeptWorktree: isKeptWorktree,
-            blockedBy: [],
+            blockedBy: blockedBy,
             sections: [],
             howProgress: (done: 0, total: 0),
             isBlocked: isBlocked,
-            isCompletedDir: false,
+            isCompletedDir: isCompletedDir,
             isBacklogged: false,
             failure: failure,
             modified: modified
@@ -2009,5 +2011,67 @@ final class BrowserWindowTests: XCTestCase {
             BrowserViewModel.resolve(.smart(.inProgress), in: [a]),
             .smart(.inProgress)
         )
+    }
+
+    // MARK: - blockers(for:in:) (#135)
+
+    /// A blocked task's UNMET blockers resolve to `(id, title)` pairs in
+    /// `blockedBy` order; the title is looked up from the project's tasks.
+    func testBlockersReturnsIdTitlePairsInOrder() {
+        let blocked = makeTask(id: "003", status: .pending, isBlocked: true,
+                               blockedBy: ["001", "002"])
+        let one = makeTask(id: "001", title: "Add auth", status: .pending)
+        let two = makeTask(id: "002", title: "Set up DB", status: .pending)
+        let project = makeProject(path: "/a", name: "A", tasks: [blocked, one, two])
+
+        let result = BrowserViewModel.blockers(for: blocked, in: project)
+        XCTAssertEqual(result.count, 2)
+        XCTAssertEqual(result[0].id, "001")
+        XCTAssertEqual(result[0].title, "Add auth")
+        XCTAssertEqual(result[1].id, "002")
+        XCTAssertEqual(result[1].title, "Set up DB")
+    }
+
+    /// A blocker id whose task is under `completed/` (`isCompletedDir == true`)
+    /// is MET and therefore EXCLUDED from the result.
+    func testBlockersExcludesCompletedBlockers() {
+        let blocked = makeTask(id: "003", isBlocked: true, blockedBy: ["001", "002"])
+        let doneOne = makeTask(id: "001", title: "Done", isCompletedDir: true)
+        let openTwo = makeTask(id: "002", title: "Open")
+        let project = makeProject(path: "/a", name: "A",
+                                  tasks: [blocked, doneOne, openTwo])
+
+        let result = BrowserViewModel.blockers(for: blocked, in: project)
+        XCTAssertEqual(result.map(\.id), ["002"])
+        XCTAssertEqual(result.map(\.title), ["Open"])
+    }
+
+    /// A `blockedBy` id with no matching task in the project yields `title == nil`
+    /// but is still listed (unmet by default).
+    func testBlockersTitleNilWhenIdNotFound() {
+        let blocked = makeTask(id: "003", isBlocked: true, blockedBy: ["999"])
+        let project = makeProject(path: "/a", name: "A", tasks: [blocked])
+
+        let result = BrowserViewModel.blockers(for: blocked, in: project)
+        XCTAssertEqual(result.count, 1)
+        XCTAssertEqual(result[0].id, "999")
+        XCTAssertNil(result[0].title)
+    }
+
+    /// A task with no blockers yields an empty list.
+    func testBlockersEmptyWhenNoBlockedBy() {
+        let task = makeTask(id: "001", status: .pending)
+        let project = makeProject(path: "/a", name: "A", tasks: [task])
+        XCTAssertTrue(BrowserViewModel.blockers(for: task, in: project).isEmpty)
+    }
+
+    /// A task whose every blocker is completed yields an empty list.
+    func testBlockersEmptyWhenAllBlockersCompleted() {
+        let task = makeTask(id: "003", blockedBy: ["001", "002"])
+        let doneOne = makeTask(id: "001", isCompletedDir: true)
+        let doneTwo = makeTask(id: "002", isCompletedDir: true)
+        let project = makeProject(path: "/a", name: "A",
+                                  tasks: [task, doneOne, doneTwo])
+        XCTAssertTrue(BrowserViewModel.blockers(for: task, in: project).isEmpty)
     }
 }

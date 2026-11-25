@@ -404,6 +404,28 @@ struct PlanDetailView: View {
             .foregroundStyle(.secondary)
             .padding(.bottom, 16)
 
+            // #135: a secondary line naming WHICH plan(s) block this one, so the
+            // blocked capsule above isn't a dead end. Resolves the owning project
+            // from the store, maps the task's UNMET blockers to `(id, title)`
+            // pairs via the pure `blockers(for:in:)` helper, and renders the
+            // centralized "Blocked by …" label. Renders nothing when the project
+            // isn't in the snapshot or there are no unmet blockers. A plain
+            // `Text` — no self-measuring container (#096).
+            if row.task.isBlocked,
+               let project = store.projects.first(where: {
+                   $0.projectPath == row.projectPath
+               }),
+               let label = TaskStatusIndicator.blockedByLabel(
+                   BrowserViewModel.blockers(for: row.task, in: project)
+               ) {
+                Text(label)
+                    .font(.subheadline)
+                    .foregroundStyle(TaskStatusIndicator.blockedColor)
+                    .textSelection(.enabled)
+                    .help(label)
+                    .padding(.bottom, 16)
+            }
+
             // #105: the action bar — the status-relevant run actions as text
             // buttons (Execute prominent), the read-only file actions as compact
             // icon buttons, and the backlog/delete housekeeping in an overflow

@@ -153,4 +153,58 @@ final class TaskStatusGlanceTests: XCTestCase {
         )
         XCTAssertFalse(TaskStatus.glanceOrder.contains(.completed))
     }
+
+    // MARK: - blockedByLabel (#135 — centralized blocked-identity vocabulary)
+
+    /// A mix of titled and untitled blockers renders `#id — Title` (titled) and
+    /// bare `#id` (untitled), comma-joined and prefixed with `Blocked by `.
+    func testBlockedByLabelRendersTitlesAndBareIds() {
+        let label = TaskStatusIndicator.blockedByLabel(
+            [(id: "001", title: "Add auth"), (id: "002", title: nil)]
+        )
+        XCTAssertEqual(label, "Blocked by #001 — Add auth, #002")
+    }
+
+    /// An empty or whitespace-only title falls back to the bare `#id`.
+    func testBlockedByLabelTreatsEmptyTitleAsBareId() {
+        let label = TaskStatusIndicator.blockedByLabel(
+            [(id: "001", title: "")]
+        )
+        XCTAssertEqual(label, "Blocked by #001")
+    }
+
+    /// An empty blocker list returns `nil`.
+    func testBlockedByLabelNilForEmptyList() {
+        XCTAssertNil(TaskStatusIndicator.blockedByLabel([]))
+    }
+
+    // MARK: - rowStatusTooltip (#135 — blocked→failure→empty precedence for rows)
+
+    /// A blocked label takes precedence over a failure tooltip.
+    func testRowStatusTooltipPrefersBlockedLabel() {
+        let tooltip = TaskStatusIndicator.rowStatusTooltip(
+            blockedLabel: "Blocked by #001",
+            failureTooltip: "A failure happened"
+        )
+        XCTAssertEqual(tooltip, "Blocked by #001")
+    }
+
+    /// With no blocked label, the failure tooltip is used.
+    func testRowStatusTooltipFallsBackToFailure() {
+        let tooltip = TaskStatusIndicator.rowStatusTooltip(
+            blockedLabel: nil,
+            failureTooltip: "A failure happened"
+        )
+        XCTAssertEqual(tooltip, "A failure happened")
+    }
+
+    /// Neither a blocked label nor a failure tooltip yields the empty string so
+    /// the `.help()` modifier shows no tooltip.
+    func testRowStatusTooltipEmptyWhenNeither() {
+        let tooltip = TaskStatusIndicator.rowStatusTooltip(
+            blockedLabel: nil,
+            failureTooltip: nil
+        )
+        XCTAssertEqual(tooltip, "")
+    }
 }
