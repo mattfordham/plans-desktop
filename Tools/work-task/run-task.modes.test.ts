@@ -120,6 +120,51 @@ test("default execute prompt keeps the 'Elaborate now' wording (byte-identical d
   assert.ok(prompt.includes("Elaborate now"), "default execute must keep 'Elaborate now'");
 });
 
+// #136: the not-elaborated gate has no interactive UI during an execute run, so
+// parking on it silently stalls the run. BOTH execute branches must carry the
+// autonomous-resolution directive telling the agent NOT to call AskUserQuestion
+// and NOT to present the gate interactively. These snapshot assertions guard
+// against a silent revert to advisory-only wording.
+test("default execute prompt resolves the not-elaborated gate autonomously (#136)", () => {
+  const args = parseArgs(["--project-root", "/p", "--task-id", "7", "--mode", "execute"]);
+  assert.ok(args);
+  const prompt = buildPrompt(args);
+  assert.ok(
+    prompt.includes("do NOT call"),
+    "default execute must forbid calling AskUserQuestion at the not-elaborated gate (#136); advisory-only wording regressed",
+  );
+  assert.ok(
+    prompt.includes("do NOT present the gate interactively"),
+    "default execute must forbid presenting the not-elaborated gate interactively (#136); advisory-only wording regressed",
+  );
+  assert.ok(
+    prompt.includes("Elaborate now"),
+    "default execute must still instruct 'Elaborate now' (#136)",
+  );
+});
+
+test("--no-elaborate execute prompt resolves the not-elaborated gate autonomously (#136)", () => {
+  const args = parseArgs(["--project-root", "/p", "--task-id", "7", "--mode", "execute", "--no-elaborate"]);
+  assert.ok(args);
+  const prompt = buildPrompt(args);
+  assert.ok(
+    prompt.includes("do NOT call"),
+    "--no-elaborate execute must forbid calling AskUserQuestion at the not-elaborated gate (#136); advisory-only wording regressed",
+  );
+  assert.ok(
+    prompt.includes("do NOT present the gate interactively"),
+    "--no-elaborate execute must forbid presenting the not-elaborated gate interactively (#136); advisory-only wording regressed",
+  );
+  assert.ok(
+    prompt.includes("Execute anyway"),
+    "--no-elaborate execute must still instruct 'Execute anyway' (#136)",
+  );
+  assert.ok(
+    !prompt.includes("Elaborate now"),
+    "--no-elaborate execute must NOT instruct 'Elaborate now' (#136)",
+  );
+});
+
 test("only review and complete are interactive", () => {
   assert.equal(isInteractiveMode("review"), true);
   assert.equal(isInteractiveMode("complete"), true);

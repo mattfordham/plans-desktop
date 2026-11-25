@@ -580,16 +580,24 @@ function buildExecutePrompt(
     ...(noElaborate
       ? [
           // #133: "Elaborate first" turned OFF — run the pending plan as-is.
+          // #136: the gate must be resolved WITHOUT AskUserQuestion — a `--session`
+          // run parks such a question in the app's dock, silently stalling the run.
           `2. The task may still be un-elaborated (pending). If \`plan-execute\` reaches`,
           `   its not-elaborated gate (the elaborate-first / execute-anyway question),`,
           `   choose "Execute anyway": execute the pending plan AS-IS, without an`,
           "   elaboration pass. This is a deliberate choice — the task was handed off",
           "   for execution WITHOUT elaboration on purpose — so do NOT run",
           "   elaboration yourself and do NOT abandon the run; implement the plan as it",
-          "   stands.",
+          "   stands. Resolve this gate fully autonomously: do NOT call",
+          "   `AskUserQuestion` and do NOT present the gate interactively — there is",
+          "   no interactive UI to answer it, and parking on it would silently stall",
+          "   the run. Proceed as if \"Execute anyway\" were already chosen and continue",
+          "   without pausing.",
         ]
       : [
           // #088: default — auto-elaborate the pending plan inline, then execute.
+          // #136: the gate must be resolved WITHOUT AskUserQuestion — a `--session`
+          // run parks such a question in the app's dock, silently stalling the run.
           `2. The task may still be un-elaborated (pending). If \`plan-execute\` reaches`,
           `   its not-elaborated gate (the "Execute anyway / Elaborate now" question),`,
           `   choose "Elaborate now": auto-elaborate the plan INLINE first${
@@ -599,7 +607,11 @@ function buildExecutePrompt(
             ? "   folding the guidance above into that elaboration, and THEN execute it."
             : "   and THEN execute it.",
           "   Never silently skip elaboration — a pending plan has no How checklist to",
-          "   implement until it is elaborated.",
+          "   implement until it is elaborated. Resolve this gate fully autonomously:",
+          "   do NOT call `AskUserQuestion` and do NOT present the gate interactively —",
+          "   there is no interactive UI to answer it, and parking on it would silently",
+          "   stall the run. Proceed as if \"Elaborate now\" were already chosen, auto-",
+          "   elaborate inline, and continue without pausing.",
         ]),
     "3. Implement the task fully, following the plan and the repository's",
     "   conventions (including TDD where a test suite exists).",
