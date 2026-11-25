@@ -590,6 +590,17 @@ final class TaskRun {
     /// non-keep runs.
     let keep: Bool
 
+    /// Whether this execute run should SKIP the inline elaboration pass (#133).
+    /// Maps directly to the valueless `--no-elaborate` process flag and is
+    /// meaningful ONLY with `mode == .execute`: when true, `arguments` appends
+    /// `--no-elaborate` so the runner tells the agent to choose "Execute anyway"
+    /// at plan-execute's not-elaborated gate and run the pending plan as-is,
+    /// instead of #088's default inline auto-elaboration. Composes ORTHOGONALLY
+    /// with `mode` — it is not a new `RunMode`; it rides alongside execute.
+    /// Defaults false (= elaborate first), so every existing execute call site
+    /// stays byte-for-byte as today (#088 preserved).
+    let noElaborate: Bool
+
     /// Whether this per-plan discuss turn may APPLY the agreed change (#114).
     /// Maps directly to the valueless `--apply` process flag and is meaningful
     /// ONLY with `mode == .discuss`: when true, `arguments` appends `--apply` so
@@ -811,6 +822,7 @@ final class TaskRun {
          projectPath: String? = nil, baselineTaskIDs: Set<String> = [],
          deep: Bool = false,
          keep: Bool = false,
+         noElaborate: Bool = false,
          resume: String? = nil,
          apply: Bool = false,
          reviewLocation: ReviewLocation? = nil,
@@ -825,6 +837,7 @@ final class TaskRun {
         self.baselineTaskIDs = baselineTaskIDs
         self.deep = deep
         self.keep = keep
+        self.noElaborate = noElaborate
         self.resume = resume
         self.apply = apply
         self.reviewLocation = reviewLocation
@@ -880,6 +893,7 @@ final class TaskRun {
         let description = self.description
         let deep = self.deep
         let keep = self.keep
+        let noElaborate = self.noElaborate
         let resume = self.resume
         let apply = self.apply
         let reviewLocation = self.reviewLocation
@@ -906,6 +920,7 @@ final class TaskRun {
             self.spawn(nodePath: nodePath, loginPath: loginPath, scriptURL: scriptURL,
                        projectPath: projectPath, taskID: taskID, mode: mode,
                        description: description, deep: deep, keep: keep,
+                       noElaborate: noElaborate,
                        resume: resume, apply: apply, reviewLocation: reviewLocation,
                        session: session)
         }
@@ -942,7 +957,8 @@ final class TaskRun {
                                       description: String?, deep: Bool, keep: Bool,
                                       resume: String?, apply: Bool = false,
                                       reviewLocation: ReviewLocation? = nil,
-                                      session: Bool = false) -> [String] {
+                                      session: Bool = false,
+                                      noElaborate: Bool = false) -> [String] {
         var arguments = [
             scriptPath,
             "--project-root", projectPath,
@@ -987,6 +1003,18 @@ final class TaskRun {
         if keep {
             arguments += ["--keep"]
         }
+        // `--no-elaborate` (#133) is a valueless flag, ORTHOGONAL to the
+        // task-id/description split above and meaningful ONLY with
+        // `--mode execute`: it opts an execute run OUT of #088's default inline
+        // auto-elaboration of a pending plan, so the agent chooses "Execute
+        // anyway" at plan-execute's not-elaborated gate. The DEFAULT execute
+        // path (noElaborate false) stays byte-for-byte as today — the flag is
+        // emitted ONLY in the OFF case. Appended AFTER `--keep` (alongside
+        // `--deep`/`--keep`) and BEFORE `--apply`/`--session`/`--resume` so the
+        // argument order stays stable/predictable.
+        if mode == .execute, noElaborate {
+            arguments += ["--no-elaborate"]
+        }
         // `--apply` (#114) is a valueless flag, ORTHOGONAL to the
         // task-id/description split above and meaningful ONLY with
         // `--mode discuss`: it opts a per-plan discuss turn OUT of its default
@@ -1016,7 +1044,8 @@ final class TaskRun {
 
     private func spawn(nodePath: String, loginPath: String?, scriptURL: URL,
                        projectPath: String, taskID: String, mode: RunMode,
-                       description: String?, deep: Bool, keep: Bool, resume: String?,
+                       description: String?, deep: Bool, keep: Bool,
+                       noElaborate: Bool, resume: String?,
                        apply: Bool, reviewLocation: ReviewLocation?, session: Bool) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: nodePath)
@@ -1034,7 +1063,7 @@ final class TaskRun {
             scriptPath: scriptURL.path, projectPath: projectPath, taskID: taskID,
             mode: mode, description: description, deep: deep, keep: keep,
             resume: resume, apply: apply, reviewLocation: reviewLocation,
-            session: session
+            session: session, noElaborate: noElaborate
         )
 
         let stdoutPipe = Pipe()
@@ -2186,7 +2215,7 @@ final class TaskRunner {
     /// nothing held, the argv is exactly today's.
     func run(projectPath: String, taskID: String, mode: RunMode = .execute,
              description: String? = nil, deep: Bool = false, keep: Bool = false,
-             resume: String? = nil) {
+             noElaborate: Bool = false, resume: String? = nil) {
         let key = Self.runKey(projectPath: projectPath, taskID: taskID)
         let agent = agentOrCreate(key: key)
         guard agent.canStartNow else {
@@ -2199,7 +2228,8 @@ final class TaskRunner {
         let effectiveResume = resume
             ?? (Self.resumesHeldSession(mode) ? agent.heldResume(forCwd: projectPath) : nil)
         let taskRun = TaskRun(taskID: taskID, mode: mode, description: description,
-                              deep: deep, keep: keep, resume: effectiveResume,
+                              deep: deep, keep: keep, noElaborate: noElaborate,
+                              resume: effectiveResume,
                               session: Self.launchesAsSession(mode))
         guard agent.beginRunSegment(taskRun) else { return }
         launchRun(taskRun, agent: agent, projectPath: projectPath)

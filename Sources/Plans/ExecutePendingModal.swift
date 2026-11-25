@@ -57,9 +57,21 @@ struct ExecutePendingModal: View {
     /// (a bare direct-execute). Not persisted; this sheet keeps no draft.
     @State private var text = ""
 
+    /// Whether the "Elaborate first" toggle is on (#133): auto-elaborate a PENDING
+    /// plan inline before executing (the always-on #088 behaviour). Defaults ON so
+    /// the common path is byte-for-byte today's auto-elaborating execute; turning it
+    /// off is the new opt-out that skips the inline elaboration pass and executes the
+    /// pending plan as-is (threaded to `run-task.ts`'s `--no-elaborate`). Pending-only
+    /// (gated by `offersDeep(forReview:)`): a review plan is already elaborated, so
+    /// there is nothing to gate. Not persisted — this sheet keeps no draft — so it
+    /// starts ON on every open.
+    @State private var elaborateFirst = true
+
     /// Whether the "Deep" toggle is on (#065): auto-elaborate the plan via a
-    /// reasoning sub-agent (plans-cc `deep` mode) before executing. Always enabled
-    /// here — the whole sheet IS an execute run, so there is no gating toggle.
+    /// reasoning sub-agent (plans-cc `deep` mode) before executing. Only meaningful
+    /// when `elaborateFirst` is on (the Deep toggle is disabled otherwise, #133) —
+    /// it tunes the inline elaboration pass, so with no pass there is nothing to
+    /// deepen.
     @State private var deep = false
 
     /// Whether the "Keep" toggle is on (#078): preserve the execution git
@@ -117,14 +129,31 @@ struct ExecutePendingModal: View {
             imagePreview
 
             HStack(spacing: 16) {
-                // Both always enabled: this sheet's only action is an execute
-                // run, so unlike `NewPlanModal` there is no Execute toggle to
-                // gate them. They sit together in one row like `ElaborateModal`'s
-                // toggle row.
+                // This sheet's only action is an execute run, so unlike
+                // `NewPlanModal` there is no gating Execute toggle — Keep is always
+                // enabled here. Deep, however, IS gated (by "Elaborate first", below)
+                // because it only tunes the inline elaboration pass. They sit together
+                // in one row like `ElaborateModal`'s toggle row.
+                // "Elaborate first" (#133) surfaces #088's always-on inline
+                // auto-elaboration as an explicit, defaulted-ON opt-out, and gates
+                // the Deep toggle (which only tunes that pass). It reads left-to-right
+                // as the parent of Deep, so it sits BEFORE it. Pending-only, hidden
+                // for a review plan via the same predicate Deep uses — a review plan
+                // is already elaborated, so there is nothing to gate.
                 if Self.offersDeep(forReview: forReview) {
+                    Toggle("Elaborate first", isOn: $elaborateFirst)
+                        .toggleStyle(.checkbox)
+                        .help("Auto-elaborate this pending plan inline before executing; turn off to execute it as-is")
+                }
+                if Self.offersDeep(forReview: forReview) {
+                    // Deep only tunes the inline elaboration pass, so it reads best
+                    // right after "Elaborate first" and is enabled only while that is
+                    // on (#133) — mirroring how `NewPlanModal` disables Deep unless
+                    // Elaborate is on.
                     Toggle("Deep", isOn: $deep)
                         .toggleStyle(.checkbox)
                         .help("Auto-elaborate the plan via a reasoning sub-agent (plans-cc `deep` mode) before executing")
+                        .disabled(!elaborateFirst)
                 }
                 Toggle("Keep", isOn: $keep)
                     .toggleStyle(.checkbox)
@@ -270,14 +299,21 @@ struct ExecutePendingModal: View {
                 imageDatas: imageDatas
             )
         }
-        executePendingLog.notice("modal direct-Execute submitted: task=\(self.taskID, privacy: .public) deep=\(self.deep) keep=\(self.keep) hasGuidance=\(description != nil) forReview=\(self.forReview)")
+        executePendingLog.notice("modal direct-Execute submitted: task=\(self.taskID, privacy: .public) elaborateFirst=\(self.elaborateFirst) deep=\(self.deep) keep=\(self.keep) hasGuidance=\(description != nil) forReview=\(self.forReview)")
+        // When "Elaborate first" is OFF there is no inline elaboration pass, so Deep
+        // (which only tunes that pass) must not ride along even if it was toggled on
+        // before the checkbox was cleared (#133). Pass `deep: false` in that case
+        // rather than the stored value. With the checkbox ON (the default),
+        // `noElaborate` is false and `deep` is passed as-is — byte-for-byte today's
+        // behaviour.
         runner.run(
             projectPath: projectPath,
             taskID: taskID,
             mode: .execute,
             description: description,
-            deep: deep,
-            keep: keep
+            deep: elaborateFirst ? deep : false,
+            keep: keep,
+            noElaborate: !elaborateFirst
         )
         dismiss()
     }

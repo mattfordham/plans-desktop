@@ -441,6 +441,56 @@ final class TaskRunnerTests: XCTestCase {
         ])
     }
 
+    // MARK: - No-elaborate flag (#133)
+
+    /// With "elaborate first" OFF (`noElaborate: true`), an `.execute` run emits
+    /// the valueless `--no-elaborate` flag positioned alongside `--deep`/`--keep`
+    /// — AFTER `--mode` (and the `--keep` block) and BEFORE any
+    /// `--session`/`--resume`. This is the only case where the flag appears; it
+    /// tells the Node runner to choose "Execute anyway" at plan-execute's
+    /// not-elaborated gate instead of auto-elaborating inline.
+    func testArgumentsForExecuteWithNoElaborateEmitsFlagAfterKeep() {
+        let args = TaskRun.arguments(
+            scriptPath: "/b/run-task.js", projectPath: "/proj", taskID: "133",
+            mode: .execute, description: nil, deep: false, keep: true, resume: nil,
+            noElaborate: true
+        )
+        XCTAssertEqual(args, [
+            "/b/run-task.js", "--project-root", "/proj",
+            "--task-id", "133", "--mode", "execute", "--keep", "--no-elaborate",
+        ])
+    }
+
+    /// With "elaborate first" ON (the default — `noElaborate` absent/false), the
+    /// `.execute` argv is byte-identical to today: NO `--no-elaborate` flag. This
+    /// is the byte-identical-default invariant at the heart of #133.
+    func testArgumentsForExecuteDefaultOmitsNoElaborate() {
+        let args = TaskRun.arguments(
+            scriptPath: "/b/run-task.js", projectPath: "/proj", taskID: "133",
+            mode: .execute, description: nil, deep: false, keep: true, resume: nil
+        )
+        XCTAssertFalse(args.contains("--no-elaborate"),
+                       "default execute (elaborate first ON) must omit --no-elaborate")
+        XCTAssertEqual(args, [
+            "/b/run-task.js", "--project-root", "/proj",
+            "--task-id", "133", "--mode", "execute", "--keep",
+        ])
+    }
+
+    /// `--no-elaborate` is scoped to `.execute` (like `--keep`/`--apply` are
+    /// mode-scoped): a non-execute mode never emits it even if `noElaborate` is
+    /// passed true.
+    func testArgumentsIgnoreNoElaborateForNonExecuteModes() {
+        for mode in [RunMode.elaborate, .reElaborate, .reElaborateReview, .discuss] {
+            let args = TaskRun.arguments(
+                scriptPath: "/s", projectPath: "/p", taskID: "1",
+                mode: mode, description: "d", deep: false, keep: false,
+                resume: nil, noElaborate: true
+            )
+            XCTAssertFalse(args.contains("--no-elaborate"), "\(mode) must not pass --no-elaborate")
+        }
+    }
+
     func testArgumentsForDiscussWithoutResume() {
         let args = TaskRun.arguments(
             scriptPath: "/b/run-task.js", projectPath: "/proj", taskID: "099",

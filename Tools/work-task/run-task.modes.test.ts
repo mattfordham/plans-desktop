@@ -101,6 +101,25 @@ test("complete prompt is a bare slash command (a trailer would become skill argu
   assert.equal(buildPrompt(args), "/plan-complete 083");
 });
 
+// #133: a `--no-elaborate` execute run tells the agent to choose "Execute
+// anyway" at plan-execute's not-elaborated gate instead of auto-elaborating
+// inline. The DEFAULT execute (no flag) keeps today's "Elaborate now" wording,
+// byte-for-byte, so the default prompt is unchanged.
+test("execute --no-elaborate prompt chooses 'Execute anyway' and drops 'Elaborate now'", () => {
+  const args = parseArgs(["--project-root", "/p", "--task-id", "7", "--mode", "execute", "--no-elaborate"]);
+  assert.ok(args);
+  const prompt = buildPrompt(args);
+  assert.ok(prompt.includes("Execute anyway"), "must instruct choosing 'Execute anyway'");
+  assert.ok(!prompt.includes("Elaborate now"), "must NOT instruct 'Elaborate now'");
+});
+
+test("default execute prompt keeps the 'Elaborate now' wording (byte-identical default)", () => {
+  const args = parseArgs(["--project-root", "/p", "--task-id", "7", "--mode", "execute"]);
+  assert.ok(args);
+  const prompt = buildPrompt(args);
+  assert.ok(prompt.includes("Elaborate now"), "default execute must keep 'Elaborate now'");
+});
+
 test("only review and complete are interactive", () => {
   assert.equal(isInteractiveMode("review"), true);
   assert.equal(isInteractiveMode("complete"), true);

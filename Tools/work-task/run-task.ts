@@ -206,6 +206,16 @@ interface Args {
    */
   keep?: boolean;
   /**
+   * Optional (#133), `execute` only. Elaboration of a pending plan is ON by
+   * default — its ABSENCE preserves #088's inline auto-elaboration. When present
+   * (true) it opts OUT: the execute prompt instructs the agent to choose
+   * "Execute anyway" at plan-execute's not-elaborated gate and run the pending
+   * plan as-is, rather than auto-elaborating inline. Only ever set true; the
+   * default (absent/false) keeps the execute prompt byte-for-byte as today.
+   * Orthogonal to `mode`; ignored by non-execute builders.
+   */
+  noElaborate?: boolean;
+  /**
    * Optional, any mode (#128). An Agent SDK session id from a previous run's
    * `session`/`reply` line; when present the run resumes that session so the
    * agent keeps the conversation's context. For discuss the follow-up prompt is
@@ -261,6 +271,10 @@ export function parseArgs(argv: string[]): Args | null {
   let deep = false;
   // #078: valueless flag requesting the worktree be kept after execute. Orthogonal to mode.
   let keep = false;
+  // #133: valueless flag opting an execute run OUT of #088's inline
+  // auto-elaboration, so a pending plan runs as-is ("Execute anyway"). Only
+  // meaningful alongside `--mode execute`.
+  let noElaborate = false;
   // #114: valueless flag opting a per-plan discuss turn OUT of read-only, so it may
   // apply the agreed change. Only meaningful alongside `--mode discuss`.
   let apply = false;
@@ -295,6 +309,9 @@ export function parseArgs(argv: string[]): Args | null {
     } else if (arg === "--keep") {
       // Valueless flag — do NOT consume the following argv token.
       keep = true;
+    } else if (arg === "--no-elaborate") {
+      // #133: valueless flag — do NOT consume the following argv token.
+      noElaborate = true;
     } else if (arg === "--session") {
       // #129: valueless flag selecting the persistent streaming-input session.
       session = true;
@@ -409,7 +426,10 @@ export function parseArgs(argv: string[]): Args | null {
     mode === "execute" ||
     mode === "reElaborateReview"
   ) {
-    return finish({projectRoot, taskId, mode, description, deep, keep, resume});
+    // #133: `noElaborate` rides the execute-capable branch; only
+    // buildExecutePrompt (execute mode) reads it, so it is inert for elaborate /
+    // reElaborateReview.
+    return finish({projectRoot, taskId, mode, description, deep, keep, resume, noElaborate});
   }
   return finish({projectRoot, taskId, mode, deep, keep, resume});
 }
@@ -512,6 +532,15 @@ export function isPermissionDenial(block: unknown): boolean {
  * prompt is emitted without the guidance block, exactly as a bare
  * `/plan-execute <id>` hand-off always was.
  *
+ * #133 (noElaborate): when `noElaborate` is true the user turned the Execute
+ * sheet's "Elaborate first" checkbox OFF, so requirement #2 is inverted — the
+ * agent is told to choose "Execute anyway" at the not-elaborated gate and run
+ * the pending plan AS-IS, a deliberate hand-off without an elaboration pass
+ * (NOT a silent skip). The default (noElaborate false) keeps the "Elaborate
+ * now" wording byte-for-byte, so today's prompt is unchanged. The `deep`
+ * wording lives ONLY on the "Elaborate now" branch (there is no inline
+ * elaboration to deepen when it is skipped).
+ *
  * #116 (stranded subagents): this is a headless, single-turn run — ending the
  * turn ends the SDK query and kills any in-flight subagent. The prompt therefore
  * forbids backgrounding a delegated subagent (e.g. plan-executor) and then ending
@@ -522,6 +551,7 @@ function buildExecutePrompt(
   taskId: string,
   keep: boolean,
   deep: boolean,
+  noElaborate: boolean,
   description?: string,
 ): string {
   const guidance = description?.trim()
@@ -547,16 +577,30 @@ function buildExecutePrompt(
     `1. The run MUST use a dedicated git worktree for task ${taskId} (the`,
     "   `worktree` argument above). Never edit the main checkout in place —",
     "   worktree isolation is mandatory for this hand-off.",
-    `2. The task may still be un-elaborated (pending). If \`plan-execute\` reaches`,
-    `   its not-elaborated gate (the "Execute anyway / Elaborate now" question),`,
-    `   choose "Elaborate now": auto-elaborate the plan INLINE first${
-      deep ? " (using a deep reasoning pass)" : ""
-    },`,
-    description?.trim()
-      ? "   folding the guidance above into that elaboration, and THEN execute it."
-      : "   and THEN execute it.",
-    "   Never silently skip elaboration — a pending plan has no How checklist to",
-    "   implement until it is elaborated.",
+    ...(noElaborate
+      ? [
+          // #133: "Elaborate first" turned OFF — run the pending plan as-is.
+          `2. The task may still be un-elaborated (pending). If \`plan-execute\` reaches`,
+          `   its not-elaborated gate (the elaborate-first / execute-anyway question),`,
+          `   choose "Execute anyway": execute the pending plan AS-IS, without an`,
+          "   elaboration pass. This is a deliberate choice — the task was handed off",
+          "   for execution WITHOUT elaboration on purpose — so do NOT run",
+          "   elaboration yourself and do NOT abandon the run; implement the plan as it",
+          "   stands.",
+        ]
+      : [
+          // #088: default — auto-elaborate the pending plan inline, then execute.
+          `2. The task may still be un-elaborated (pending). If \`plan-execute\` reaches`,
+          `   its not-elaborated gate (the "Execute anyway / Elaborate now" question),`,
+          `   choose "Elaborate now": auto-elaborate the plan INLINE first${
+            deep ? " (using a deep reasoning pass)" : ""
+          },`,
+          description?.trim()
+            ? "   folding the guidance above into that elaboration, and THEN execute it."
+            : "   and THEN execute it.",
+          "   Never silently skip elaboration — a pending plan has no How checklist to",
+          "   implement until it is elaborated.",
+        ]),
     "3. Implement the task fully, following the plan and the repository's",
     "   conventions (including TDD where a test suite exists).",
     "4. Run the targeted tests relevant to your changes and make them pass.",
@@ -1469,6 +1513,7 @@ function buildBasePrompt(args: Args): string {
     args.taskId ?? "",
     args.keep ?? false,
     args.deep ?? false,
+    args.noElaborate ?? false,
     args.description,
   );
 }
