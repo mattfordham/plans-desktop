@@ -463,6 +463,27 @@ final class PlanDetailViewTests: XCTestCase {
                                                      isBacklogged: false))
     }
 
+    /// The work / elaborate actions SURVIVE a blocked plan (#134): Elaborate,
+    /// Execute and Refine deliberately ignore `isBlocked` (precedent:
+    /// `canBacklog` / `canDelete`), so a blocked-but-not-backlogged plan still
+    /// offers them where its status allows. `canReview` / `canComplete` stay
+    /// gated on `isBlocked` (asserted elsewhere).
+    @MainActor
+    func testWorkAndElaborateActionsSurviveBlocked() {
+        // Elaborate: `pending` is offered even when blocked.
+        XCTAssertTrue(PlanDetailView.canElaborate(status: .pending, isBlocked: true,
+                                                  isBacklogged: false))
+        // Execute: `elaborated` is offered even when blocked.
+        XCTAssertTrue(PlanDetailView.canWork(status: .elaborated, isBlocked: true,
+                                             isBacklogged: false))
+        // Execute (pending kick-off): `pending` is offered even when blocked.
+        XCTAssertTrue(PlanDetailView.canExecutePending(status: .pending, isBlocked: true,
+                                                       isBacklogged: false))
+        // Refine: `elaborated` is offered even when blocked.
+        XCTAssertTrue(PlanDetailView.canReElaborate(status: .elaborated, isBlocked: true,
+                                                    isBacklogged: false))
+    }
+
     // MARK: - Review actions (#091 — Execute-more / Re-Elaborate from review)
 
     /// Both review actions share one eligibility: a plan in `review` / `in-review`
@@ -508,26 +529,58 @@ final class PlanDetailViewTests: XCTestCase {
         }
     }
 
-    /// The blocked gate holds across EVERY status for both review actions — a
-    /// blocked plan offers no review action regardless of status or backlog.
+    /// A blocked plan NO LONGER withholds the review actions (#134): the review
+    /// family follows Elaborate/Execute, which deliberately ignore `isBlocked`
+    /// (precedent: `canBacklog` / `canDelete`). So on the review states
+    /// (`review` / `in-review`) both review actions are offered even when
+    /// blocked, as long as the plan is not backlogged. They remain gated to the
+    /// review states, so a non-review / `nil` status still withholds them.
     @MainActor
-    func testNoReviewActionSurvivesBlockedAtAnyStatus() {
-        let statuses: [TaskStatus?] = TaskStatus.allCases.map { $0 } + [nil]
+    func testReviewActionsSurviveBlockedOnReviewStatuses() {
+        // On the review states, blocked no longer hides the review actions.
+        for status in [TaskStatus.review, .inReview] {
+            let label = "status \(status.rawValue)"
+            XCTAssertTrue(
+                PlanDetailView.canExecuteReview(status: status, isBlocked: true,
+                                                isBacklogged: false),
+                "Execute-more must be offered on a blocked reviewed plan — \(label)"
+            )
+            XCTAssertTrue(
+                PlanDetailView.canReElaborateReview(status: status, isBlocked: true,
+                                                    isBacklogged: false),
+                "Re-Elaborate must be offered on a blocked reviewed plan — \(label)"
+            )
+        }
 
-        for status in statuses {
-            for isBacklogged in [false, true] {
-                let label = "status \(status?.rawValue ?? "nil") / isBacklogged=\(isBacklogged)"
-                XCTAssertFalse(
-                    PlanDetailView.canExecuteReview(status: status, isBlocked: true,
-                                                    isBacklogged: isBacklogged),
-                    "Execute-more must stay hidden on a blocked plan — \(label)"
-                )
-                XCTAssertFalse(
-                    PlanDetailView.canReElaborateReview(status: status, isBlocked: true,
-                                                        isBacklogged: isBacklogged),
-                    "Re-Elaborate must stay hidden on a blocked plan — \(label)"
-                )
-            }
+        // Backlog still wins, and the review-state gate still holds: a
+        // non-review / `nil` status withholds the actions even when blocked.
+        let nonReview = TaskStatus.allCases.filter { $0 != .review && $0 != .inReview }
+        let nonReviewStatuses: [TaskStatus?] = nonReview.map { $0 } + [nil]
+        for status in nonReviewStatuses {
+            let label = "status \(status?.rawValue ?? "nil")"
+            XCTAssertFalse(
+                PlanDetailView.canExecuteReview(status: status, isBlocked: true,
+                                                isBacklogged: false),
+                "Execute-more must stay hidden outside review — \(label)"
+            )
+            XCTAssertFalse(
+                PlanDetailView.canReElaborateReview(status: status, isBlocked: true,
+                                                    isBacklogged: false),
+                "Re-Elaborate must stay hidden outside review — \(label)"
+            )
+        }
+        for status in [TaskStatus.review, .inReview] {
+            let label = "status \(status.rawValue)"
+            XCTAssertFalse(
+                PlanDetailView.canExecuteReview(status: status, isBlocked: true,
+                                                isBacklogged: true),
+                "Execute-more must stay hidden on a backlogged blocked plan — \(label)"
+            )
+            XCTAssertFalse(
+                PlanDetailView.canReElaborateReview(status: status, isBlocked: true,
+                                                    isBacklogged: true),
+                "Re-Elaborate must stay hidden on a backlogged blocked plan — \(label)"
+            )
         }
     }
 
@@ -569,13 +622,15 @@ final class PlanDetailViewTests: XCTestCase {
         }
     }
 
-    /// A blocked plan offers no Discuss footer, at any status.
-    func testCanDiscussFalseWhenBlocked() {
+    /// A blocked plan STILL offers the Discuss footer, at any status (#134):
+    /// Discuss follows Elaborate/Execute and deliberately ignores `isBlocked`
+    /// (precedent: `canBacklog` / `canDelete`). Only backlog hides it (below).
+    func testCanDiscussTrueWhenBlocked() {
         let statuses: [TaskStatus?] = TaskStatus.allCases.map { $0 } + [nil]
         for status in statuses {
-            XCTAssertFalse(
+            XCTAssertTrue(
                 PlanDetailView.canDiscuss(status: status, isBlocked: true),
-                "Discuss must stay hidden on a blocked plan — status \(status?.rawValue ?? "nil")"
+                "Discuss must be offered on a blocked plan — status \(status?.rawValue ?? "nil")"
             )
         }
     }
@@ -626,17 +681,37 @@ final class PlanDetailViewTests: XCTestCase {
                                                             isBacklogged: false))
     }
 
-    /// A blocked plan never offers the Apply control, regardless of status: the
-    /// `isBlocked` guard is a cross-cutting gate that wins even for the newly
-    /// permitted active statuses (`in-progress` / `review` / `in-review`).
+    /// A blocked plan STILL offers the Apply control for its allowed statuses
+    /// (#134): apply-via-discussion follows Elaborate/Execute and deliberately
+    /// ignores `isBlocked` (precedent: `canBacklog` / `canDelete`). It stays
+    /// gated to the active statuses, so `completed` / `nil` withhold it even
+    /// when blocked, and backlog still wins.
     @MainActor
-    func testCanApplyViaDiscussionFalseWhenBlocked() {
+    func testCanApplyViaDiscussionTrueWhenBlocked() {
+        for status in [TaskStatus.pending, .elaborated, .inProgress, .review, .inReview] {
+            XCTAssertTrue(
+                PlanDetailView.canApplyViaDiscussion(status: status,
+                                                     isBlocked: true,
+                                                     isBacklogged: false),
+                "Apply-via-discussion must be offered when blocked — status \(status.rawValue)"
+            )
+        }
+
+        // The status gate still holds even when blocked.
+        XCTAssertFalse(PlanDetailView.canApplyViaDiscussion(status: .completed,
+                                                            isBlocked: true,
+                                                            isBacklogged: false))
+        XCTAssertFalse(PlanDetailView.canApplyViaDiscussion(status: nil,
+                                                            isBlocked: true,
+                                                            isBacklogged: false))
+
+        // Backlog still wins even when blocked.
         for status in [TaskStatus.pending, .elaborated, .inProgress, .review, .inReview] {
             XCTAssertFalse(
                 PlanDetailView.canApplyViaDiscussion(status: status,
                                                      isBlocked: true,
-                                                     isBacklogged: false),
-                "Apply-via-discussion must stay hidden when blocked — status \(status.rawValue)"
+                                                     isBacklogged: true),
+                "Apply-via-discussion must stay hidden when backlogged — status \(status.rawValue)"
             )
         }
     }
