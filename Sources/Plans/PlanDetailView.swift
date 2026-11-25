@@ -418,8 +418,9 @@ struct PlanDetailView: View {
                 let busyReason = agentBusyReason(row)
                 Group {
                     // "Elaborate" — hands a pending plan off to the bundled
-                    // runner in autonomous `plan-elaborate` mode. Available only
-                    // for a pending, non-blocked task. Since #074 it opens the
+                    // runner in autonomous `plan-elaborate` mode. Available for a
+                    // pending task (a blocked plan included; see `canElaborate`).
+                    // Since #074 it opens the
                     // `ElaborateModal` first (optional guidance + Deep) instead
                     // of firing the run straight off the button; submitting the
                     // sheet with an empty box behaves exactly as before.
@@ -436,8 +437,8 @@ struct PlanDetailView: View {
                     // "Execute" (direct) — hands a PENDING plan straight to the
                     // bundled runner's worktree-isolated `plan-execute` mode,
                     // which auto-elaborates it inline (optionally Deep + with
-                    // guidance) and then executes it (#088). Available only for a
-                    // pending, non-blocked, non-backlogged task — the same gate as
+                    // guidance) and then executes it (#088). Available for a
+                    // pending, non-backlogged task — the same gate as
                     // Elaborate above — so a pending plan shows Elaborate + Execute
                     // side by side. Opens the `ExecutePendingModal` rather than
                     // firing the run straight off the button. `canExecutePending`
@@ -456,8 +457,8 @@ struct PlanDetailView: View {
 
                     // "Refine" — reopens an already-elaborated plan in
                     // `plan-elaborate` Path C with the user's guidance to refine
-                    // its How checklist (#056). Available only for an elaborated,
-                    // non-blocked task — so an elaborated plan shows BOTH Refine
+                    // its How checklist (#056). Available for an elaborated task
+                    // (a blocked plan included) — so an elaborated plan shows BOTH Refine
                     // and Execute (intended). Shares the pending Elaborate's
                     // `sparkles` glyph since both drive `plan-elaborate`.
                     if Self.canReElaborate(status: row.task.status,
@@ -472,7 +473,7 @@ struct PlanDetailView: View {
 
                     // "Execute" — hands the plan off to the bundled Agent-SDK
                     // runner in worktree-isolated `plan-execute` mode. Available
-                    // only for an elaborated/in-progress, non-blocked task. Opens
+                    // for an elaborated task (a blocked plan included). Opens
                     // the `ExecuteModal` (#078) for the Keep choice rather than
                     // launching the run straight off the button.
                     if Self.canWork(status: row.task.status,
@@ -488,8 +489,8 @@ struct PlanDetailView: View {
 
                     // "Refine" (review) — resets a REVIEW-state plan back to
                     // pending and re-elaborates it with the user's optional
-                    // guidance (#091). Available only for a review/in-review,
-                    // non-blocked, non-backlogged task — so a review plan shows
+                    // guidance (#091). Available for a review/in-review,
+                    // non-backlogged task — so a review plan shows
                     // BOTH Refine and Execute side by side. Opens the
                     // `ReviewReElaborateModal` first (optional guidance + Deep)
                     // rather than firing the run straight off the button. Shares
@@ -507,8 +508,8 @@ struct PlanDetailView: View {
 
                     // "Execute" (review) — re-runs a REVIEW-state plan through the
                     // bundled runner's worktree-isolated `plan-execute` mode for
-                    // another execution pass (#091). Available only for a
-                    // review/in-review, non-blocked, non-backlogged task — the same
+                    // another execution pass (#091). Available for a
+                    // review/in-review, non-backlogged task — the same
                     // gate as the review Refine above. Opens the
                     // `ExecutePendingModal` sheet (in review mode: optional context
                     // + Keep) via the shared `showExecutePending` flag.
@@ -1006,30 +1007,40 @@ struct PlanDetailView: View {
     /// `in-progress` back into a file under `backlog/`, stranding a task that
     /// neither `/plan-status` nor this app's active views will surface. Restore
     /// it first (`canRestore`), then work it.
+    ///
+    /// `isBlocked` deliberately does NOT gate this: a blocked plan is one you
+    /// often want to push forward *while* it waits on its blocker (its How
+    /// checklist is ready to execute), so blocking makes work no less valid —
+    /// the parameter is retained for symmetry with its siblings but is not
+    /// consulted. Only `canReview` / `canComplete` keep their `isBlocked` gate,
+    /// since merging a blocked plan stays withheld on purpose.
     static func canWork(status: TaskStatus?, isBlocked: Bool,
                         isBacklogged: Bool = false) -> Bool {
         guard !isBacklogged else { return false }
-        guard !isBlocked else { return false }
         return status == .elaborated
     }
 
-    /// Pure predicate for the "Elaborate" action's availability. Available only
-    /// for a `pending` task that is not blocked — elaboration is the step that
-    /// produces the How checklist a subsequent Execute run needs.
+    /// Pure predicate for the "Elaborate" action's availability. Available for a
+    /// `pending` task — elaboration is the step that produces the How checklist a
+    /// subsequent Execute run needs.
     /// Withheld from a BACKLOGGED plan (#077 follow-up): elaborating work the
     /// user has consciously set aside is incoherent. Restore it first. See
     /// `canWork` for why the source directory has to be consulted alongside the
     /// status here.
+    ///
+    /// `isBlocked` deliberately does NOT gate this (mirroring `canWork`):
+    /// shaping a blocked plan's checklist is exactly the preparatory work you
+    /// want to do while it waits on its blocker, so blocking does not withhold
+    /// Elaborate. The parameter is kept for symmetry but is not consulted.
     static func canElaborate(status: TaskStatus?, isBlocked: Bool,
                              isBacklogged: Bool = false) -> Bool {
         guard !isBacklogged else { return false }
-        guard !isBlocked else { return false }
         return status == .pending
     }
 
     /// Pure predicate for the "direct-Execute" action's availability (#088).
-    /// Available only for a `pending` task that is not blocked and not
-    /// backlogged — exactly the same gate as `canElaborate`, because this action
+    /// Available for a `pending` task that is not backlogged — exactly the same
+    /// gate as `canElaborate`, because this action
     /// is the one-click shortcut that hands a pending plan to `plan-execute`,
     /// which auto-elaborates it inline (optionally with extra guidance and the
     /// Deep reasoning pass) and THEN executes it, leaving it in `review`.
@@ -1040,51 +1051,68 @@ struct PlanDetailView: View {
     /// here, so the two predicates never both fire for the same status and #027
     /// is preserved. Backlog is withheld for the same reason as `canElaborate`:
     /// driving work the user has parked is incoherent — restore it first.
+    ///
+    /// `isBlocked` deliberately does NOT gate this (mirroring `canElaborate` /
+    /// `canWork`): a blocked plan can still be auto-elaborated and executed to
+    /// advance it while it waits on its blocker. The parameter is kept for
+    /// symmetry but is not consulted.
     static func canExecutePending(status: TaskStatus?, isBlocked: Bool,
                                   isBacklogged: Bool = false) -> Bool {
         guard !isBacklogged else { return false }
-        guard !isBlocked else { return false }
         return status == .pending
     }
 
-    /// Pure predicate for the "Re-elaborate" action's availability. Available only
-    /// for an already-`elaborated` task that is not blocked — re-elaboration
-    /// refines the existing How checklist before an Execute run, so it only makes
-    /// sense once a first elaboration has produced one (and not after work has
-    /// started or completed).
+    /// Pure predicate for the "Re-elaborate" action's availability. Available for
+    /// an already-`elaborated` task — re-elaboration refines the existing How
+    /// checklist before an Execute run, so it only makes sense once a first
+    /// elaboration has produced one (and not after work has started or
+    /// completed).
     /// Withheld from a BACKLOGGED plan (#077 follow-up), for the same reason as
     /// `canElaborate`: refining a parked plan's checklist is shaping work the
     /// user set aside. Restore it first.
+    ///
+    /// `isBlocked` deliberately does NOT gate this (mirroring `canElaborate`):
+    /// refining a blocked plan's checklist is preparatory work you want to do
+    /// while it waits on its blocker. The parameter is kept for symmetry but is
+    /// not consulted.
     static func canReElaborate(status: TaskStatus?, isBlocked: Bool,
                                isBacklogged: Bool = false) -> Bool {
         guard !isBacklogged else { return false }
-        guard !isBlocked else { return false }
         return status == .elaborated
     }
 
     /// Pure predicate for the review-state "execute more" action's availability
-    /// (#091). Available only for a plan in `review` / `in-review` that is not
-    /// blocked and not backlogged — the two statuses that mean an Execute run has
-    /// finished and the result is awaiting the user's review. The action hands the
-    /// reviewed plan back to `plan-execute` for a further pass.
+    /// (#091). Available for a plan in `review` / `in-review` that is not
+    /// backlogged — the two statuses that mean an Execute run has finished and the
+    /// result is awaiting the user's review. The action hands the reviewed plan
+    /// back to `plan-execute` for a further pass.
     /// Withheld from a BACKLOGGED plan for the same reason as `canReElaborate`:
     /// driving work the user has parked is incoherent — restore it first.
+    ///
+    /// `isBlocked` deliberately does NOT gate this (mirroring `canWork`): a
+    /// blocked plan can still be executed further to advance it while it waits
+    /// on its blocker. Note this is the "execute more" action, distinct from
+    /// `canReview`, which stays `isBlocked`-gated. The parameter is kept for
+    /// symmetry but is not consulted.
     static func canExecuteReview(status: TaskStatus?, isBlocked: Bool,
                                  isBacklogged: Bool = false) -> Bool {
         guard !isBacklogged else { return false }
-        guard !isBlocked else { return false }
         return status == .review || status == .inReview
     }
 
     /// Pure predicate for the review-state "re-elaborate" action's availability
     /// (#091). Shares the SAME eligibility as `canExecuteReview` — a plan in
-    /// `review` / `in-review` that is not blocked and not backlogged — because
-    /// both review actions are offered together. The action resets the reviewed
-    /// plan back to `pending` and re-elaborates it from scratch.
+    /// `review` / `in-review` that is not backlogged — because both review
+    /// actions are offered together. The action resets the reviewed plan back to
+    /// `pending` and re-elaborates it from scratch.
+    ///
+    /// `isBlocked` deliberately does NOT gate this, following `canExecuteReview`:
+    /// reshaping a blocked plan's checklist is preparatory work you want to do
+    /// while it waits on its blocker. The parameter is kept for symmetry but is
+    /// not consulted.
     static func canReElaborateReview(status: TaskStatus?, isBlocked: Bool,
                                      isBacklogged: Bool = false) -> Bool {
         guard !isBacklogged else { return false }
-        guard !isBlocked else { return false }
         return status == .review || status == .inReview
     }
 
@@ -1095,6 +1123,11 @@ struct PlanDetailView: View {
     /// required — a non-kept review plan can still be reviewed on a fresh worktree
     /// or on the main checkout. `hasLiveRun` is passed by the call site from the
     /// runner so the predicate stays pure and unit-testable.
+    ///
+    /// Unlike the work gates (Elaborate / Execute family), `isBlocked` DELIBERATELY
+    /// still gates Review: reviewing — and the merge `canComplete` leads to — of a
+    /// blocked plan stays withheld on purpose, so a blocked plan can be shaped and
+    /// advanced but not ushered toward completion while its blocker is unresolved.
     static func canReview(status: TaskStatus?, branch: String?,
                           isBlocked: Bool, isBacklogged: Bool,
                           hasLiveRun: Bool) -> Bool {
@@ -1157,6 +1190,11 @@ struct PlanDetailView: View {
     /// Completing merges the branch and archives the task, so it is only offered
     /// once the plan has been through review; the action itself still requires
     /// an explicit confirmation (`confirmComplete`).
+    ///
+    /// `isBlocked` DELIBERATELY still gates this, like `canReview`: merging and
+    /// archiving a plan whose blocker is unresolved stays withheld on purpose.
+    /// The work gates (Elaborate / Execute family) no longer gate on `isBlocked`,
+    /// but completion remains the one lifecycle step a blocked plan must not take.
     static func canComplete(status: TaskStatus?, branch: String?,
                             isBlocked: Bool, isBacklogged: Bool,
                             hasLiveRun: Bool) -> Bool {
@@ -1232,14 +1270,16 @@ struct PlanDetailView: View {
     /// a read-only conversation ABOUT a plan — so it is offered at EVERY
     /// status, including an undecodable `nil` status: the footer shows whenever
     /// there is a real plan to ask about, independent of lifecycle state.
-    /// Only the two cross-cutting guards hide it — a BLOCKED plan (nothing to ask
-    /// an agent to do while it waits on its blocker) and a BACKLOGGED plan
-    /// (discussing work the user has parked is incoherent, mirroring the other
-    /// gates' `isBacklogged` withholding). The guard ordering mirrors `canWork`.
+    /// Only a BACKLOGGED plan hides it (discussing work the user has parked is
+    /// incoherent, mirroring the other gates' `isBacklogged` withholding).
+    ///
+    /// `isBlocked` deliberately does NOT gate this: being blocked is often
+    /// exactly when you want to talk through a plan (its blocker, how to
+    /// unblock it), so discussion stays available. The parameter is kept for
+    /// symmetry but is not consulted.
     static func canDiscuss(status: TaskStatus?, isBlocked: Bool,
                            isBacklogged: Bool = false) -> Bool {
         guard !isBacklogged else { return false }
-        guard !isBlocked else { return false }
         return true
     }
 
@@ -1299,14 +1339,16 @@ struct PlanDetailView: View {
     ///
     /// Only `completed` is withheld by status — a finished plan has nothing to
     /// re-shape, and reopening is the path. `nil` is excluded too because an
-    /// undecodable status is not known to be safe. A `blocked` plan is withheld
-    /// (applying edits is a write action, so it follows the work gates rather
-    /// than the deferral ones), and a `backlogged` plan is withheld as well —
-    /// parked plans offer Restore and read-only actions only.
+    /// undecodable status is not known to be safe. A `backlogged` plan is
+    /// withheld as well — parked plans offer Restore and read-only actions only.
+    ///
+    /// `isBlocked` deliberately does NOT gate this, following the work gates
+    /// (Elaborate / Execute family): reshaping a blocked plan's file is exactly
+    /// the preparatory write you want while it waits on its blocker. The
+    /// parameter is kept for symmetry but is not consulted.
     static func canApplyViaDiscussion(status: TaskStatus?, isBlocked: Bool,
                                       isBacklogged: Bool) -> Bool {
         guard !isBacklogged else { return false }
-        guard !isBlocked else { return false }
         switch status {
         case .pending, .elaborated, .inProgress, .review, .inReview:
             return true
