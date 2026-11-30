@@ -1,12 +1,12 @@
 # Current Progress
 
-**Last updated:** 2026-11-25
+**Last updated:** 2026-11-30
 
 ## Active Work
 _None_
 
 ## Pending
-_None_
+- **#137** - Links in agent output/questions/etc should be clickable
 
 ## Elaborated
 _None_
@@ -25,7 +25,7 @@ _None_
 - **#132** - Task status icon stale after status change until navigating away (completed 2026-11-24)
 
 ## Stats
-- Pending: 0
+- Pending: 1
 - Elaborated: 0
 - In Progress: 0
 - Review: 0
