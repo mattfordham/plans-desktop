@@ -160,4 +160,29 @@ final class ReviewModalTests: XCTestCase {
             ReviewModal.initialLocation(saved: .main, available: [.main, .worktree], executionWorktree: .default),
             .main)
     }
+
+    // MARK: - plans-cc pinned worktree (execution.worktree = "pinned")
+
+    /// Under `"pinned"` plans-cc reviews every task in the one pinned worktree, so
+    /// the sheet offers exactly one row: the kept (pinned) worktree when the task
+    /// already holds it, else the bare review that makes plans-cc claim it.
+    func testPinnedOffersOneLocation() {
+        XCTAssertEqual(ReviewModal.selectableLocations(available: [.kept, .worktree, .main], executionWorktree: .pinned), [.kept])
+        XCTAssertEqual(ReviewModal.selectableLocations(available: [.worktree, .main], executionWorktree: .pinned), [.main])
+        XCTAssertEqual(ReviewModal.selectableLocations(available: [.kept, .worktree, .main], executionWorktree: .off),
+                       [.kept, .worktree, .main])
+        XCTAssertEqual(
+            ReviewModal.initialLocation(saved: .worktree, available: [.worktree, .main], executionWorktree: .pinned),
+            .main)
+    }
+
+    func testPinnedLabelsTheRowAsThePinnedWorktree() {
+        for loc in [ReviewLocation.kept, .main] {
+            XCTAssertEqual(ReviewModal.locationLabel(loc, executionWorktree: .pinned), "Pinned worktree")
+            XCTAssertEqual(ReviewModal.locationSubtitle(loc, executionWorktree: .pinned),
+                           "Review in this project's long-lived pinned worktree.")
+            XCTAssertNil(ReviewModal.mainCheckoutNote(for: loc, executionWorktree: .pinned))
+        }
+        XCTAssertEqual(ReviewModal.locationLabel(.main), "Main checkout")
+    }
 }

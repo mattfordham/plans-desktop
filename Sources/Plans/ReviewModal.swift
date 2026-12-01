@@ -68,6 +68,12 @@ struct ReviewModal: View {
         PlanDetailView.availableReviewLocations(for: task)
     }
 
+    /// The rows the sheet shows: every available location, except under a
+    /// pinned plans config, which reviews in one place only.
+    private var shownLocations: [ReviewLocation] {
+        Self.selectableLocations(available: availableLocations, executionWorktree: executionWorktree)
+    }
+
     /// The sibling (if any) whose branch the main checkout is actually on, per
     /// the preflight's git read — disables the `main` option when non-nil.
     private var mainOccupantTaskID: String? {
@@ -87,21 +93,21 @@ struct ReviewModal: View {
             // The location picker — one radio-style row per available location,
             // the `main` row disabled when a sibling holds the main checkout.
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(availableLocations, id: \.rawValue) { loc in
+                ForEach(shownLocations, id: \.rawValue) { loc in
                     locationRow(loc)
                 }
             }
 
             // A dirty-main-tree warning: the review will ask to stash or commit.
             // Shown only for the `main` location (the only one that touches main).
-            if location == .main,
+            if location == .main, executionWorktree != .pinned,
                let warning = Self.dirtyTreeWarning(isDirty: preflight?.mainIsDirty) {
                 noticeRow(symbol: "exclamationmark.triangle.fill", color: .orange, text: warning)
             }
 
             // The main-checkout note: a `main` review leaves main on the task
             // branch until `/plan-complete`.
-            if let loc = location, let note = Self.mainCheckoutNote(for: loc) {
+            if let loc = location, let note = Self.mainCheckoutNote(for: loc, executionWorktree: executionWorktree) {
                 noticeRow(symbol: "info.circle", color: .secondary, text: note)
             }
 
@@ -176,14 +182,14 @@ struct ReviewModal: View {
                 Image(systemName: location == loc ? "largecircle.fill.circle" : "circle")
                     .foregroundStyle(location == loc ? Color.accentColor : Color.secondary)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(Self.locationLabel(loc))
+                    Text(Self.locationLabel(loc, executionWorktree: executionWorktree))
                     if loc == .main, let reason = Self.mainDisabledReason(occupantTaskID: mainOccupantTaskID,
                                                                           executionWorktree: executionWorktree) {
                         Text(reason)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
-                        Text(Self.locationSubtitle(loc))
+                        Text(Self.locationSubtitle(loc, executionWorktree: executionWorktree))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -261,9 +267,21 @@ struct ReviewModal: View {
         available: [ReviewLocation],
         executionWorktree: PlansGitHelper.ExecutionConfig.Worktree = .off
     ) -> ReviewLocation? {
-        let selectable = available.filter { !($0 == .main && executionWorktree == .required) }
+        let selectable = selectableLocations(available: available, executionWorktree: executionWorktree)
+            .filter { !($0 == .main && executionWorktree == .required) }
         if let saved, selectable.contains(saved) { return saved }
         return selectable.first
+    }
+
+    /// The locations the sheet offers. Under a pinned plans config there is ONE:
+    /// the kept (pinned) worktree when the task already holds it, else `main`,
+    /// whose bare `/plan-review` makes plans-cc claim the pinned worktree.
+    nonisolated static func selectableLocations(
+        available: [ReviewLocation],
+        executionWorktree: PlansGitHelper.ExecutionConfig.Worktree = .off
+    ) -> [ReviewLocation] {
+        guard executionWorktree == .pinned else { return available }
+        return available.contains(.kept) ? [.kept] : [.main]
     }
 
     /// The dirty-main-tree warning, or `nil` when the main tree is clean
@@ -300,13 +318,20 @@ struct ReviewModal: View {
 
     /// The "leaves main on the task branch until /plan-complete" note, shown ONLY
     /// for the `main` location; `nil` for `kept` / `worktree`.
-    nonisolated static func mainCheckoutNote(for location: ReviewLocation) -> String? {
-        guard location == .main else { return nil }
+    nonisolated static func mainCheckoutNote(
+        for location: ReviewLocation,
+        executionWorktree: PlansGitHelper.ExecutionConfig.Worktree = .off
+    ) -> String? {
+        guard location == .main, executionWorktree != .pinned else { return nil }
         return "Reviewing on main leaves main on the task branch until /plan-complete."
     }
 
     /// The display label for a review location.
-    nonisolated static func locationLabel(_ location: ReviewLocation) -> String {
+    nonisolated static func locationLabel(
+        _ location: ReviewLocation,
+        executionWorktree: PlansGitHelper.ExecutionConfig.Worktree = .off
+    ) -> String {
+        if executionWorktree == .pinned { return "Pinned worktree" }
         switch location {
         case .kept: return "Kept worktree"
         case .worktree: return "New review worktree"
@@ -315,7 +340,11 @@ struct ReviewModal: View {
     }
 
     /// A one-line subtitle describing where each location reviews.
-    nonisolated static func locationSubtitle(_ location: ReviewLocation) -> String {
+    nonisolated static func locationSubtitle(
+        _ location: ReviewLocation,
+        executionWorktree: PlansGitHelper.ExecutionConfig.Worktree = .off
+    ) -> String {
+        if executionWorktree == .pinned { return "Review in this project's long-lived pinned worktree." }
         switch location {
         case .kept: return "Review the surviving execution worktree in place."
         case .worktree: return "Spin up a throwaway worktree off the task branch."

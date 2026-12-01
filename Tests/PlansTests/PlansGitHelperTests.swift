@@ -276,4 +276,17 @@ final class PlansGitHelperTests: XCTestCase {
         XCTAssertTrue(PlansGitHelper.ExecutionConfig(worktree: .required, keep: true).keepIsForced)
         XCTAssertFalse(PlansGitHelper.ExecutionConfig(worktree: .required, keep: false).keepIsForced)
     }
+
+    /// `"pinned"` mirrors plans-cc: it needs a relative `path` inside the repo
+    /// (else the key reads as off) and always keeps.
+    func testExecutionConfigPinnedNeedsAPathAndForcesKeep() throws {
+        XCTAssertEqual(
+            PlansGitHelper.executionConfig(root: try writeConfig(#"{"execution":{"worktree":"pinned","path":".worktrees/web"}}"#)),
+            .init(worktree: .pinned, keep: true))
+        XCTAssertTrue(PlansGitHelper.ExecutionConfig(worktree: .pinned, keep: true).keepIsForced)
+        for bad in [#""#, #""path":"""#, #""path":"/abs""#, #""path":"../x""#, #""path":".""#] {
+            let json = #"{"execution":{"worktree":"pinned""# + (bad.isEmpty ? "" : "," + bad) + "}}"
+            XCTAssertEqual(PlansGitHelper.executionConfig(root: try writeConfig(json)).worktree, .off, json)
+        }
+    }
 }

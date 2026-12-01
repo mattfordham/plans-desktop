@@ -30,6 +30,9 @@ enum PlansGitHelper {
             case `default`
             /// Always a worktree; the main checkout is never used.
             case required
+            /// Every task runs and is reviewed in ONE long-lived worktree
+            /// (`execution.path`); always kept.
+            case pinned
         }
 
         let worktree: Worktree
@@ -64,7 +67,33 @@ enum PlansGitHelper {
         // boolean so `"keep": 1` stays absent, as in plans-cc.
         let keepValue = execution["keep"] as? NSNumber
         let keep = keepValue.map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } ?? false
+        // "pinned" needs a relative path inside the repo, as plans-cc checks;
+        // without one the whole key reads as off. Pinned always keeps.
+        if worktree == .pinned {
+            guard isSafePinnedPath(execution["path"]) else {
+                return ExecutionConfig(worktree: .off, keep: keep)
+            }
+            return ExecutionConfig(worktree: .pinned, keep: true)
+        }
         return ExecutionConfig(worktree: worktree, keep: keep)
+    }
+
+    /// plans-cc's `normalizePinnedPath` acceptance rule: a non-empty relative
+    /// path that does not normalize to `.` or escape with `..`.
+    private nonisolated static func isSafePinnedPath(_ raw: Any?) -> Bool {
+        guard var p = (raw as? String)?.trimmingCharacters(in: .whitespaces) else { return false }
+        while p.hasSuffix("/") { p.removeLast() }
+        guard !p.isEmpty, !p.hasPrefix("/") else { return false }
+        var parts: [String] = []
+        for part in p.split(separator: "/", omittingEmptySubsequences: true) where part != "." {
+            if part == ".." {
+                guard !parts.isEmpty else { return false }
+                parts.removeLast()
+            } else {
+                parts.append(String(part))
+            }
+        }
+        return !parts.isEmpty
     }
 
     /// One task moved to a new id because its id collided with a remote one.
