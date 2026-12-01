@@ -6,7 +6,10 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseArgs, buildPrompt, buildSystemPrompt, isInteractiveMode, RESUMED_LEAD } from "./run-task.ts";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { parseArgs, buildPrompt, buildSystemPrompt, isInteractiveMode, RESUMED_LEAD, readExecutionWorktree } from "./run-task.ts";
 
 test("complete mode parses with a task id and no description", () => {
   const args = parseArgs(["--project-root", "/p", "--task-id", "083", "--mode", "complete"]);
@@ -170,5 +173,43 @@ test("only review and complete are interactive", () => {
   assert.equal(isInteractiveMode("complete"), true);
   for (const mode of ["execute", "elaborate", "delete", "backlog", "restore", "discuss", "capture"] as const) {
     assert.equal(isInteractiveMode(mode), false, mode);
+  }
+});
+
+// plans-cc `execution` config: under `"worktree": "default"` plan-review uses a
+// worktree unless told `no-worktree`, so a `main` review must say so. Only then:
+// older plans-cc (and "off"/"required") must keep getting the bare command.
+function projectWithConfig(config: unknown): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "run-task-exec-"));
+  fs.mkdirSync(path.join(root, ".plans"));
+  fs.writeFileSync(path.join(root, ".plans", "config.json"), JSON.stringify(config));
+  return root;
+}
+
+function reviewArgs(root: string, location: string) {
+  const args = parseArgs(["--project-root", root, "--task-id", "7", "--review-location", location, "--mode", "review"]);
+  assert.ok(args);
+  return args;
+}
+
+test("readExecutionWorktree mirrors plans-cc: absent or malformed is off", () => {
+  assert.equal(readExecutionWorktree("/nonexistent/project"), "off");
+  assert.equal(readExecutionWorktree(projectWithConfig({})), "off");
+  assert.equal(readExecutionWorktree(projectWithConfig({ execution: { worktree: "always" } })), "off");
+  assert.equal(readExecutionWorktree(projectWithConfig({ execution: "default" })), "off");
+  assert.equal(readExecutionWorktree(projectWithConfig({ execution: { worktree: " Default " } })), "default");
+  assert.equal(readExecutionWorktree(projectWithConfig({ execution: { worktree: "required" } })), "required");
+});
+
+test("a main review under execution.worktree=default opts out with no-worktree", () => {
+  const root = projectWithConfig({ execution: { worktree: "default" } });
+  assert.equal(buildPrompt(reviewArgs(root, "main")), "/plan-review 7 no-worktree");
+  assert.equal(buildPrompt(reviewArgs(root, "worktree")), "/plan-review 7 worktree");
+  assert.equal(buildPrompt(reviewArgs(root, "kept")), "/plan-review 7");
+});
+
+test("a main review stays a bare command when execution is off or required", () => {
+  for (const config of [{}, { execution: { worktree: "required" } }]) {
+    assert.equal(buildPrompt(reviewArgs(projectWithConfig(config), "main")), "/plan-review 7");
   }
 });

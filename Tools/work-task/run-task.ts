@@ -1285,12 +1285,50 @@ function buildSessionApplyDiscussFollowUpPrompt(taskId: string, question: string
  * `/plan-review NNN` (the kept-worktree path is supplied to the skill out of
  * band by the caller's working directory), while `worktree` sends
  * `/plan-review NNN worktree`.
+ *
+ * One exception: when the project's plans-cc `execution.worktree` is
+ * `"default"`, `plan-review` reviews in a worktree unless told otherwise, so a
+ * `main` review sends `/plan-review NNN no-worktree`. Only then — older plans-cc
+ * would read the word "worktree" in that keyword as a worktree request, and
+ * under `"required"` plans-cc refuses the main checkout anyway (the sheet
+ * disables `main` there).
  */
-function buildReviewPrompt(taskId: string, location: ReviewLocation): string {
+function buildReviewPrompt(
+  taskId: string,
+  location: ReviewLocation,
+  executionWorktree: ExecutionWorktree,
+): string {
   if (location === "worktree") {
     return `/plan-review ${taskId} worktree`;
   }
+  if (location === "main" && executionWorktree === "default") {
+    return `/plan-review ${taskId} no-worktree`;
+  }
   return `/plan-review ${taskId}`;
+}
+
+/** plans-cc's `execution.worktree` setting; "off" when absent or malformed. */
+export type ExecutionWorktree = "off" | "default" | "required";
+
+/**
+ * Reads `execution.worktree` from `<projectRoot>/.plans/config.json`, mirroring
+ * plans-cc's `readExecutionConfig`: only "default"/"required" (trimmed,
+ * case-insensitive) count; anything else, or any read failure, is "off". Never
+ * throws.
+ */
+export function readExecutionWorktree(projectRoot: string): ExecutionWorktree {
+  try {
+    const raw = fs.readFileSync(path.join(projectRoot, ".plans", "config.json"), "utf8");
+    const execution = JSON.parse(raw)?.execution;
+    if (execution && typeof execution === "object" && !Array.isArray(execution)
+      && typeof execution.worktree === "string") {
+      const value = execution.worktree.trim().toLowerCase();
+      if (value === "default" || value === "required") return value;
+    }
+  } catch {
+    // Missing file, bad JSON: today's behavior.
+  }
+  return "off";
 }
 
 /**
@@ -1479,7 +1517,11 @@ function buildBasePrompt(args: Args): string {
     );
   }
   if (args.mode === "review") {
-    return buildReviewPrompt(args.taskId ?? "", args.reviewLocation ?? "main");
+    return buildReviewPrompt(
+      args.taskId ?? "",
+      args.reviewLocation ?? "main",
+      readExecutionWorktree(args.projectRoot),
+    );
   }
   if (args.mode === "complete") {
     return buildCompletePrompt(args.taskId ?? "");

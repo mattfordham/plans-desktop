@@ -58,6 +58,11 @@ struct ReviewModal: View {
     /// main actor. `nil` until it completes (and if git is unavailable).
     @State private var preflight: ReviewPreflight?
 
+    /// The project's plans-cc `execution.worktree` setting, read on appear. Under
+    /// `.required` plans-cc never reviews in the main checkout, so `main` is
+    /// disabled; under `.default` the runner sends `no-worktree` for `main`.
+    @State private var executionWorktree: PlansGitHelper.ExecutionConfig.Worktree = .off
+
     /// The available review locations for this task, in display order.
     private var availableLocations: [ReviewLocation] {
         PlanDetailView.availableReviewLocations(for: task)
@@ -119,10 +124,13 @@ struct ReviewModal: View {
         .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             // Preset the picker from the saved default (if still available), else
-            // the first available location — a pure decision.
+            // the first available location — a pure decision. The plans config is
+            // read first: it can rule out `main`.
+            executionWorktree = PlansGitHelper.executionConfig(root: projectPath).worktree
             location = Self.initialLocation(
                 saved: Self.savedDefaultLocation(projectPath: projectPath),
-                available: availableLocations
+                available: availableLocations,
+                executionWorktree: executionWorktree
             )
         }
         .task {
@@ -149,7 +157,8 @@ struct ReviewModal: View {
     /// disabled `main` option.
     private var canStart: Bool {
         guard let location else { return false }
-        return !Self.isLocationDisabled(location, mainOccupantTaskID: mainOccupantTaskID)
+        return !Self.isLocationDisabled(location, mainOccupantTaskID: mainOccupantTaskID,
+                                        executionWorktree: executionWorktree)
     }
 
     // MARK: - Rows
@@ -158,7 +167,8 @@ struct ReviewModal: View {
     /// when a sibling holds the main checkout.
     @ViewBuilder
     private func locationRow(_ loc: ReviewLocation) -> some View {
-        let disabled = Self.isLocationDisabled(loc, mainOccupantTaskID: mainOccupantTaskID)
+        let disabled = Self.isLocationDisabled(loc, mainOccupantTaskID: mainOccupantTaskID,
+                                               executionWorktree: executionWorktree)
         Button {
             location = loc
         } label: {
@@ -167,7 +177,8 @@ struct ReviewModal: View {
                     .foregroundStyle(location == loc ? Color.accentColor : Color.secondary)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(Self.locationLabel(loc))
-                    if loc == .main, let reason = Self.mainDisabledReason(occupantTaskID: mainOccupantTaskID) {
+                    if loc == .main, let reason = Self.mainDisabledReason(occupantTaskID: mainOccupantTaskID,
+                                                                          executionWorktree: executionWorktree) {
                         Text(reason)
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -243,11 +254,16 @@ struct ReviewModal: View {
 
     /// The initial picker selection: the `saved` default when it is still among
     /// the `available` locations, else the first available location (or `nil`
-    /// when none are available). Pure so the preset rule is testable.
-    nonisolated static func initialLocation(saved: ReviewLocation?,
-                                            available: [ReviewLocation]) -> ReviewLocation? {
-        if let saved, available.contains(saved) { return saved }
-        return available.first
+    /// when none are available). `main` is never preselected when the project's
+    /// plans config requires worktrees. Pure so the preset rule is testable.
+    nonisolated static func initialLocation(
+        saved: ReviewLocation?,
+        available: [ReviewLocation],
+        executionWorktree: PlansGitHelper.ExecutionConfig.Worktree = .off
+    ) -> ReviewLocation? {
+        let selectable = available.filter { !($0 == .main && executionWorktree == .required) }
+        if let saved, selectable.contains(saved) { return saved }
+        return selectable.first
     }
 
     /// The dirty-main-tree warning, or `nil` when the main tree is clean
@@ -258,18 +274,28 @@ struct ReviewModal: View {
         return "Main has uncommitted changes — the review will ask to stash or commit."
     }
 
-    /// The reason the `main` option is disabled, naming the sibling task holding
-    /// the main checkout, or `nil` when no sibling holds it.
-    nonisolated static func mainDisabledReason(occupantTaskID: String?) -> String? {
+    /// The reason the `main` option is disabled: the project's plans config
+    /// requiring worktrees (the permanent reason, so it wins), else the sibling
+    /// task holding the main checkout, else `nil`.
+    nonisolated static func mainDisabledReason(
+        occupantTaskID: String?,
+        executionWorktree: PlansGitHelper.ExecutionConfig.Worktree = .off
+    ) -> String? {
+        if executionWorktree == .required {
+            return "This project reviews in worktrees only (plans config)"
+        }
         guard let occupantTaskID else { return nil }
         return "Main is held by #\(occupantTaskID)"
     }
 
-    /// Whether `location` is disabled given a main-checkout occupant: only the
-    /// `main` location, and only when an occupant is present.
-    nonisolated static func isLocationDisabled(_ location: ReviewLocation,
-                                               mainOccupantTaskID: String?) -> Bool {
-        location == .main && mainOccupantTaskID != nil
+    /// Whether `location` is disabled: only the `main` location, and only when an
+    /// occupant holds it or the project's plans config requires worktrees.
+    nonisolated static func isLocationDisabled(
+        _ location: ReviewLocation,
+        mainOccupantTaskID: String?,
+        executionWorktree: PlansGitHelper.ExecutionConfig.Worktree = .off
+    ) -> Bool {
+        location == .main && (mainOccupantTaskID != nil || executionWorktree == .required)
     }
 
     /// The "leaves main on the task branch until /plan-complete" note, shown ONLY

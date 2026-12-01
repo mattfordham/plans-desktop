@@ -18,6 +18,55 @@ private let helperLog = Logger(subsystem: "com.plans.desktop", category: "PlansG
 /// Every invocation blocks and is `nonisolated static`, so callers must run it
 /// off the main actor.
 enum PlansGitHelper {
+    /// plans-cc's optional `execution` config key (its **Execution defaults**
+    /// contract): whether `/plan-execute` and `/plan-review` default to a
+    /// worktree, and whether execution worktrees are kept. Read by the app only to
+    /// keep its sheets truthful; plans-cc itself applies it.
+    struct ExecutionConfig: Equatable, Sendable {
+        enum Worktree: String, Sendable {
+            /// Key absent or malformed — plans-cc's behavior is unchanged.
+            case off
+            /// Worktree unless `no-worktree` is given.
+            case `default`
+            /// Always a worktree; the main checkout is never used.
+            case required
+        }
+
+        let worktree: Worktree
+        let keep: Bool
+
+        /// plans-cc keeps every execution worktree when `keep` is set, whatever
+        /// the prompt asks (there is no opt-out keyword), so the execute sheets
+        /// show Keep on and locked.
+        var keepIsForced: Bool { keep }
+    }
+
+    /// Reads `execution` from `<root>/.plans/config.json`, mirroring plans-cc's
+    /// `readExecutionConfig`: `worktree` counts only as "default"/"required"
+    /// (trimmed, case-insensitive), `keep` only as `true`; anything else — or a
+    /// missing/unparseable file — reads as absent, per field. Never throws.
+    nonisolated static func executionConfig(root: String) -> ExecutionConfig {
+        let url = URL(fileURLWithPath: root)
+            .appendingPathComponent(".plans")
+            .appendingPathComponent("config.json")
+        guard let data = try? Data(contentsOf: url),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let execution = object["execution"] as? [String: Any] else {
+            return ExecutionConfig(worktree: .off, keep: false)
+        }
+        var worktree = ExecutionConfig.Worktree.off
+        if let raw = execution["worktree"] as? String,
+           let value = ExecutionConfig.Worktree(rawValue: raw.trimmingCharacters(in: .whitespaces).lowercased()),
+           value != .off {
+            worktree = value
+        }
+        // JSONSerialization bridges JSON booleans to NSNumber; require a real
+        // boolean so `"keep": 1` stays absent, as in plans-cc.
+        let keepValue = execution["keep"] as? NSNumber
+        let keep = keepValue.map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } ?? false
+        return ExecutionConfig(worktree: worktree, keep: keep)
+    }
+
     /// One task moved to a new id because its id collided with a remote one.
     struct Renumber: Equatable, Sendable {
         let from: String

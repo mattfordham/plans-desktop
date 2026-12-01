@@ -128,4 +128,36 @@ final class ReviewModalTests: XCTestCase {
         XCTAssertNil(ReviewModal.mainCheckoutNote(for: .worktree))
         XCTAssertNil(ReviewModal.mainCheckoutNote(for: .kept))
     }
+
+    // MARK: - plans-cc execution config (execution.worktree = "required")
+
+    /// Under `"required"` plans-cc never reviews in the main checkout, so the
+    /// sheet disables `main` and says why — even with no occupant.
+    func testMainDisabledWhenProjectRequiresWorktrees() {
+        XCTAssertTrue(ReviewModal.isLocationDisabled(.main, mainOccupantTaskID: nil, executionWorktree: .required))
+        XCTAssertFalse(ReviewModal.isLocationDisabled(.main, mainOccupantTaskID: nil, executionWorktree: .default))
+        XCTAssertFalse(ReviewModal.isLocationDisabled(.worktree, mainOccupantTaskID: nil, executionWorktree: .required))
+        XCTAssertFalse(ReviewModal.isLocationDisabled(.kept, mainOccupantTaskID: nil, executionWorktree: .required))
+    }
+
+    func testMainDisabledReasonExplainsTheRequiredSetting() {
+        XCTAssertEqual(
+            ReviewModal.mainDisabledReason(occupantTaskID: nil, executionWorktree: .required),
+            "This project reviews in worktrees only (plans config)")
+        // The project setting wins over an occupant: it is the permanent reason.
+        XCTAssertEqual(
+            ReviewModal.mainDisabledReason(occupantTaskID: "042", executionWorktree: .required),
+            "This project reviews in worktrees only (plans config)")
+        XCTAssertNil(ReviewModal.mainDisabledReason(occupantTaskID: nil, executionWorktree: .default))
+    }
+
+    /// A saved `main` default is skipped when the project requires worktrees.
+    func testInitialLocationSkipsMainWhenRequired() {
+        XCTAssertEqual(
+            ReviewModal.initialLocation(saved: .main, available: [.main, .worktree], executionWorktree: .required),
+            .worktree)
+        XCTAssertEqual(
+            ReviewModal.initialLocation(saved: .main, available: [.main, .worktree], executionWorktree: .default),
+            .main)
+    }
 }

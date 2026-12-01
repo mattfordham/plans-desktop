@@ -228,4 +228,52 @@ final class PlansGitHelperTests: XCTestCase {
             return XCTFail("expected .failed, got \(result.outcome)")
         }
     }
+
+    // MARK: - execution config (mirrors plans-cc readExecutionConfig)
+
+    private func writeConfig(_ json: String) throws -> String {
+        let plans = tempDir.appendingPathComponent(".plans")
+        try FileManager.default.createDirectory(at: plans, withIntermediateDirectories: true)
+        try json.write(to: plans.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+        return tempDir.path
+    }
+
+    func testExecutionConfigAbsentIsOffAndNoKeep() throws {
+        XCTAssertEqual(PlansGitHelper.executionConfig(root: tempDir.path),
+                       .init(worktree: .off, keep: false))
+        XCTAssertEqual(PlansGitHelper.executionConfig(root: try writeConfig("{}")),
+                       .init(worktree: .off, keep: false))
+    }
+
+    func testExecutionConfigReadsWorktreeAndKeep() throws {
+        XCTAssertEqual(
+            PlansGitHelper.executionConfig(root: try writeConfig(#"{"execution":{"worktree":" Required ","keep":true}}"#)),
+            .init(worktree: .required, keep: true))
+        XCTAssertEqual(
+            PlansGitHelper.executionConfig(root: try writeConfig(#"{"execution":{"worktree":"default"}}"#)),
+            .init(worktree: .default, keep: false))
+    }
+
+    func testExecutionConfigMalformedValuesReadAsAbsentPerField() throws {
+        XCTAssertEqual(
+            PlansGitHelper.executionConfig(root: try writeConfig(#"{"execution":{"worktree":"always","keep":"yes"}}"#)),
+            .init(worktree: .off, keep: false))
+        XCTAssertEqual(
+            PlansGitHelper.executionConfig(root: try writeConfig(#"{"execution":{"worktree":true,"keep":true}}"#)),
+            .init(worktree: .off, keep: true))
+        XCTAssertEqual(
+            PlansGitHelper.executionConfig(root: try writeConfig(#"{"execution":"default"}"#)),
+            .init(worktree: .off, keep: false))
+        XCTAssertEqual(
+            PlansGitHelper.executionConfig(root: try writeConfig("not json")),
+            .init(worktree: .off, keep: false))
+    }
+
+    /// plans-cc keeps every execution worktree when `execution.keep` is true,
+    /// whatever the prompt says, so the execute sheets show Keep forced on.
+    func testKeepIsForcedOnlyByConfigKeep() {
+        XCTAssertTrue(PlansGitHelper.ExecutionConfig(worktree: .off, keep: true).keepIsForced)
+        XCTAssertTrue(PlansGitHelper.ExecutionConfig(worktree: .required, keep: true).keepIsForced)
+        XCTAssertFalse(PlansGitHelper.ExecutionConfig(worktree: .required, keep: false).keepIsForced)
+    }
 }

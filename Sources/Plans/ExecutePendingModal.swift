@@ -80,6 +80,11 @@ struct ExecutePendingModal: View {
     /// explicit opt-in.
     @State private var keep = false
 
+    /// Whether the project's plans-cc config (`execution.keep`) keeps every
+    /// execution worktree anyway. Read on appear; when set, Keep shows on and
+    /// locked, since unticking it would not stop plans-cc keeping the worktree.
+    @State private var keepForced = false
+
     /// The PNG bytes of the images pasted/dropped into the guidance editor
     /// (#085), in staging order — empty when none are staged. NOT persisted;
     /// written to disk under Application Support and appended to the guidance as
@@ -157,7 +162,14 @@ struct ExecutePendingModal: View {
                 }
                 Toggle("Keep", isOn: $keep)
                     .toggleStyle(.checkbox)
-                    .help("Keep the execution worktree after finishing, so the plan can be reviewed in place")
+                    .help(keepForced
+                          ? "This project's plans config keeps every execution worktree"
+                          : "Keep the execution worktree after finishing, so the plan can be reviewed in place")
+                    .disabled(keepForced)
+                    .onAppear {
+                        keepForced = PlansGitHelper.executionConfig(root: projectPath).keepIsForced
+                        if keepForced { keep = true }
+                    }
                 Spacer()
             }
 
