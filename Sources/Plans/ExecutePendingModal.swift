@@ -85,6 +85,11 @@ struct ExecutePendingModal: View {
     /// locked, since unticking it would not stop plans-cc keeping the worktree.
     @State private var keepForced = false
 
+    /// Whether the project's plans-cc config (`execution.review: "pinned"`)
+    /// removes every execution worktree anyway. Read on appear; when set, Keep
+    /// shows off and locked, since plans-cc ignores the `keep` keyword there.
+    @State private var keepForcedOff = false
+
     /// The PNG bytes of the images pasted/dropped into the guidance editor
     /// (#085), in staging order — empty when none are staged. NOT persisted;
     /// written to disk under Application Support and appended to the guidance as
@@ -162,13 +167,18 @@ struct ExecutePendingModal: View {
                 }
                 Toggle("Keep", isOn: $keep)
                     .toggleStyle(.checkbox)
-                    .help(keepForced
+                    .help(keepForcedOff
+                          ? "This project reviews in its pinned worktree, so execution worktrees are always removed"
+                          : keepForced
                           ? "This project's plans config keeps every execution worktree"
                           : "Keep the execution worktree after finishing, so the plan can be reviewed in place")
-                    .disabled(keepForced)
+                    .disabled(keepForced || keepForcedOff)
                     .onAppear {
-                        keepForced = PlansGitHelper.executionConfig(root: projectPath).keepIsForced
+                        let config = PlansGitHelper.executionConfig(root: projectPath)
+                        keepForced = config.keepIsForced
+                        keepForcedOff = config.keepIsForcedOff
                         if keepForced { keep = true }
+                        if keepForcedOff { keep = false }
                     }
                 Spacer()
             }

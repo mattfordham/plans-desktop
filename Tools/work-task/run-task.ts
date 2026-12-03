@@ -1292,12 +1292,19 @@ function buildSessionApplyDiscussFollowUpPrompt(taskId: string, question: string
  * would read the word "worktree" in that keyword as a worktree request, and
  * under `"required"` plans-cc refuses the main checkout anyway (the sheet
  * disables `main` there).
+ *
+ * Under a pinned review (`"pinned"`: `execution.worktree: "pinned"`, or
+ * `execution.review: "pinned"`) every location sends the bare command:
+ * plan-review rejects both keywords there and claims the pinned worktree itself.
  */
 function buildReviewPrompt(
   taskId: string,
   location: ReviewLocation,
   executionWorktree: ExecutionWorktree,
 ): string {
+  if (executionWorktree === "pinned") {
+    return `/plan-review ${taskId}`;
+  }
   if (location === "worktree") {
     return `/plan-review ${taskId} worktree`;
   }
@@ -1307,14 +1314,40 @@ function buildReviewPrompt(
   return `/plan-review ${taskId}`;
 }
 
-/** plans-cc's `execution.worktree` setting; "off" when absent or malformed. */
-export type ExecutionWorktree = "off" | "default" | "required";
+/**
+ * Where plans-cc reviews, from its `execution` setting: "off" when absent or
+ * malformed; "pinned" when every review happens in ONE pinned worktree.
+ */
+export type ExecutionWorktree = "off" | "default" | "required" | "pinned";
 
 /**
- * Reads `execution.worktree` from `<projectRoot>/.plans/config.json`, mirroring
- * plans-cc's `readExecutionConfig`: only "default"/"required" (trimmed,
- * case-insensitive) count; anything else, or any read failure, is "off". Never
- * throws.
+ * plans-cc's `normalizePinnedPath` acceptance rule: a non-empty relative path
+ * that does not normalize to `.` or escape with `..`.
+ */
+function isSafePinnedPath(raw: unknown): boolean {
+  if (typeof raw !== "string") return false;
+  const p = raw.trim().replace(/\/+$/, "");
+  if (!p || p.startsWith("/")) return false;
+  const parts: string[] = [];
+  for (const part of p.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!parts.length) return false;
+      parts.pop();
+    } else {
+      parts.push(part);
+    }
+  }
+  return parts.length > 0;
+}
+
+/**
+ * Reads `execution` from `<projectRoot>/.plans/config.json`, mirroring
+ * plans-cc's `readExecutionConfig`: `worktree` counts only as
+ * "default"/"required"/"pinned" (trimmed, case-insensitive); "pinned" needs a
+ * safe `path`, and so does `review: "pinned"`, which applies only alongside
+ * "default"/"required". Both pinned forms read as "pinned". Anything else, or
+ * any read failure, is "off". Never throws.
  */
 export function readExecutionWorktree(projectRoot: string): ExecutionWorktree {
   try {
@@ -1323,7 +1356,11 @@ export function readExecutionWorktree(projectRoot: string): ExecutionWorktree {
     if (execution && typeof execution === "object" && !Array.isArray(execution)
       && typeof execution.worktree === "string") {
       const value = execution.worktree.trim().toLowerCase();
-      if (value === "default" || value === "required") return value;
+      if (value === "pinned") return isSafePinnedPath(execution.path) ? "pinned" : "off";
+      if (value === "default" || value === "required") {
+        const review = typeof execution.review === "string" ? execution.review.trim().toLowerCase() : "";
+        return review === "pinned" && isSafePinnedPath(execution.path) ? "pinned" : value;
+      }
     }
   } catch {
     // Missing file, bad JSON: today's behavior.

@@ -37,17 +37,31 @@ enum PlansGitHelper {
 
         let worktree: Worktree
         let keep: Bool
+        /// `execution.review: "pinned"` (only alongside `default`/`required`):
+        /// tasks execute in their own worktrees, in parallel, and are reviewed
+        /// one at a time in the pinned worktree (`execution.path`).
+        var reviewPinned: Bool = false
 
         /// plans-cc keeps every execution worktree when `keep` is set, whatever
         /// the prompt asks (there is no opt-out keyword), so the execute sheets
         /// show Keep on and locked.
         var keepIsForced: Bool { keep }
+
+        /// Under `review: "pinned"` plans-cc removes every execution worktree
+        /// (its branch must be free for the pinned worktree) and ignores the
+        /// `keep` keyword, so the execute sheets show Keep off and locked.
+        var keepIsForcedOff: Bool { reviewPinned }
+
+        /// Where `/plan-review` reviews: `.pinned` under either pinned form,
+        /// else `worktree`. The review sheet reads this, not `worktree`.
+        var reviewWorktree: Worktree { reviewPinned ? .pinned : worktree }
     }
 
     /// Reads `execution` from `<root>/.plans/config.json`, mirroring plans-cc's
-    /// `readExecutionConfig`: `worktree` counts only as "default"/"required"
-    /// (trimmed, case-insensitive), `keep` only as `true`; anything else — or a
-    /// missing/unparseable file — reads as absent, per field. Never throws.
+    /// `readExecutionConfig`: `worktree` counts only as "default"/"required"/
+    /// "pinned" (trimmed, case-insensitive), `keep` only as `true`, `review`
+    /// only as "pinned"; anything else — or a missing/unparseable file — reads
+    /// as absent, per field. Never throws.
     nonisolated static func executionConfig(root: String) -> ExecutionConfig {
         let url = URL(fileURLWithPath: root)
             .appendingPathComponent(".plans")
@@ -74,6 +88,14 @@ enum PlansGitHelper {
                 return ExecutionConfig(worktree: .off, keep: keep)
             }
             return ExecutionConfig(worktree: .pinned, keep: true)
+        }
+        // "review": "pinned" applies only alongside default/required and with a
+        // safe path, as plans-cc checks; it forces keep off.
+        if worktree == .default || worktree == .required,
+           let review = execution["review"] as? String,
+           review.trimmingCharacters(in: .whitespaces).lowercased() == "pinned",
+           isSafePinnedPath(execution["path"]) {
+            return ExecutionConfig(worktree: worktree, keep: false, reviewPinned: true)
         }
         return ExecutionConfig(worktree: worktree, keep: keep)
     }

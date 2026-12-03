@@ -208,6 +208,28 @@ test("a main review under execution.worktree=default opts out with no-worktree",
   assert.equal(buildPrompt(reviewArgs(root, "kept")), "/plan-review 7");
 });
 
+// plans-cc `execution.review: "pinned"` (alongside default/required) and
+// `execution.worktree: "pinned"` review in ONE pinned worktree: plan-review
+// rejects both the `worktree` and `no-worktree` keywords there, so every
+// location sends the bare command and plans-cc claims the pinned worktree.
+test("readExecutionWorktree reads both pinned forms as pinned, needing a safe path", () => {
+  assert.equal(readExecutionWorktree(projectWithConfig({ execution: { worktree: "default", review: " Pinned ", path: ".worktrees/x" } })), "pinned");
+  assert.equal(readExecutionWorktree(projectWithConfig({ execution: { worktree: "required", review: "pinned", path: ".worktrees/x" } })), "pinned");
+  assert.equal(readExecutionWorktree(projectWithConfig({ execution: { worktree: "pinned", path: ".worktrees/x" } })), "pinned");
+  // review pinned needs default/required and a relative path inside the repo
+  assert.equal(readExecutionWorktree(projectWithConfig({ execution: { worktree: "required", review: "pinned" } })), "required");
+  assert.equal(readExecutionWorktree(projectWithConfig({ execution: { worktree: "default", review: "pinned", path: "../x" } })), "default");
+  assert.equal(readExecutionWorktree(projectWithConfig({ execution: { review: "pinned", path: ".worktrees/x" } })), "off");
+  assert.equal(readExecutionWorktree(projectWithConfig({ execution: { worktree: "pinned", path: "/abs" } })), "off");
+});
+
+test("every review location is a bare command under a pinned review", () => {
+  const root = projectWithConfig({ execution: { worktree: "default", review: "pinned", path: ".worktrees/x" } });
+  for (const location of ["main", "kept", "worktree"]) {
+    assert.equal(buildPrompt(reviewArgs(root, location)), "/plan-review 7", location);
+  }
+});
+
 test("a main review stays a bare command when execution is off or required", () => {
   for (const config of [{}, { execution: { worktree: "required" } }]) {
     assert.equal(buildPrompt(reviewArgs(projectWithConfig(config), "main")), "/plan-review 7");

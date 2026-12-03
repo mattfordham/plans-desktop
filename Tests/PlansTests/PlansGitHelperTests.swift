@@ -289,4 +289,36 @@ final class PlansGitHelperTests: XCTestCase {
             XCTAssertEqual(PlansGitHelper.executionConfig(root: try writeConfig(json)).worktree, .off, json)
         }
     }
+
+    /// `"review": "pinned"` mirrors plans-cc: only alongside `default`/`required`
+    /// and with a safe `path`; it forces keep OFF (execution worktrees must go
+    /// so the pinned worktree can check the branch out) and reviews pinned.
+    func testExecutionConfigReviewPinnedForcesKeepOffAndReviewsPinned() throws {
+        let config = PlansGitHelper.executionConfig(root: try writeConfig(
+            #"{"execution":{"worktree":"required","review":" Pinned ","path":".worktrees/web","keep":true}}"#))
+        XCTAssertEqual(config, .init(worktree: .required, keep: false, reviewPinned: true))
+        XCTAssertFalse(config.keepIsForced)
+        XCTAssertTrue(config.keepIsForcedOff)
+        XCTAssertEqual(config.reviewWorktree, .pinned)
+        XCTAssertEqual(
+            PlansGitHelper.executionConfig(root: try writeConfig(#"{"execution":{"worktree":"default","review":"pinned","path":"wt"}}"#)),
+            .init(worktree: .default, keep: false, reviewPinned: true))
+    }
+
+    func testExecutionConfigReviewPinnedIgnoredWithoutDefaultOrRequiredOrPath() throws {
+        for json in [
+            #"{"execution":{"review":"pinned","path":"wt","keep":true}}"#,
+            #"{"execution":{"worktree":"required","review":"pinned","keep":true}}"#,
+            #"{"execution":{"worktree":"required","review":"pinned","path":"../x","keep":true}}"#,
+            #"{"execution":{"worktree":"required","review":"always","path":"wt","keep":true}}"#,
+        ] {
+            let config = PlansGitHelper.executionConfig(root: try writeConfig(json))
+            XCTAssertFalse(config.reviewPinned, json)
+            XCTAssertTrue(config.keep, json)
+            XCTAssertFalse(config.keepIsForcedOff, json)
+            XCTAssertNotEqual(config.reviewWorktree, .pinned, json)
+        }
+        XCTAssertEqual(PlansGitHelper.ExecutionConfig(worktree: .required, keep: false).reviewWorktree, .required)
+        XCTAssertEqual(PlansGitHelper.ExecutionConfig(worktree: .pinned, keep: true).reviewWorktree, .pinned)
+    }
 }

@@ -58,7 +58,9 @@ struct ReviewModal: View {
     /// main actor. `nil` until it completes (and if git is unavailable).
     @State private var preflight: ReviewPreflight?
 
-    /// The project's plans-cc `execution.worktree` setting, read on appear. Under
+    /// Where the project's plans-cc config reviews (`reviewWorktree`: `.pinned`
+    /// under `execution.worktree` or `execution.review` "pinned", else
+    /// `execution.worktree`), read on appear. Under
     /// `.required` plans-cc never reviews in the main checkout, so `main` is
     /// disabled; under `.default` the runner sends `no-worktree` for `main`.
     @State private var executionWorktree: PlansGitHelper.ExecutionConfig.Worktree = .off
@@ -132,7 +134,7 @@ struct ReviewModal: View {
             // Preset the picker from the saved default (if still available), else
             // the first available location — a pure decision. The plans config is
             // read first: it can rule out `main`.
-            executionWorktree = PlansGitHelper.executionConfig(root: projectPath).worktree
+            executionWorktree = PlansGitHelper.executionConfig(root: projectPath).reviewWorktree
             location = Self.initialLocation(
                 saved: Self.savedDefaultLocation(projectPath: projectPath),
                 available: availableLocations,
