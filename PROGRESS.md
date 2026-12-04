@@ -3,7 +3,7 @@
 **Last updated:** 2026-11-30
 
 ## Active Work
-_None_
+- **#137** - Links in agent output/questions/etc should be clickable (started 2026-12-03)
 
 ## Pending
 - **#137** - Links in agent output/questions/etc should be clickable
