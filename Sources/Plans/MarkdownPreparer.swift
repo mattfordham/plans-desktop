@@ -46,6 +46,7 @@ enum MarkdownPreparer {
         guard var attributed = try? AttributedString(markdown: text, options: options) else {
             var plain = AttributedString(text)
             plain.font = .system(size: bodySize)
+            linkBareURLs(in: &plain)
             return plain
         }
         attributed.font = .system(size: bodySize)
@@ -54,7 +55,37 @@ enum MarkdownPreparer {
             attributed[run.range].font = .system(size: bodySize, design: .monospaced)
             attributed[run.range].foregroundColor = .accentColor
         }
+        linkBareURLs(in: &attributed)
         return attributed
+    }
+
+    /// Lights up bare URLs the markdown parser left unlinked, so a plain
+    /// pasted link is clickable too. Runs `NSDataDetector` over the plain text
+    /// and attaches a `.link` to each match whose range does not already carry
+    /// one, leaving parser-produced links (and non-URL prose) untouched.
+    private static func linkBareURLs(in attributed: inout AttributedString) {
+        let plain = String(attributed.characters)
+        guard !plain.isEmpty,
+              let detector = try? NSDataDetector(
+                  types: NSTextCheckingResult.CheckingType.link.rawValue
+              )
+        else { return }
+
+        let matches = detector.matches(
+            in: plain,
+            range: NSRange(plain.startIndex..., in: plain)
+        )
+        for match in matches {
+            guard let url = match.url,
+                  let stringRange = Range(match.range, in: plain)
+            else { continue }
+            let lower = AttributedString.Index(stringRange.lowerBound, within: attributed)
+            let upper = AttributedString.Index(stringRange.upperBound, within: attributed)
+            guard let lower, let upper, lower < upper else { continue }
+            let range = lower..<upper
+            if attributed[range].runs.contains(where: { $0.link != nil }) { continue }
+            attributed[range].link = url
+        }
     }
 }
 

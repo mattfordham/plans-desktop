@@ -40,6 +40,45 @@ final class MarkdownPreparerTests: XCTestCase {
         XCTAssertEqual(String(text.characters), "some bold text")
     }
 
+    /// A bare URL in prose becomes a clickable link, and prose with no URL
+    /// carries no link.
+    func testPrepareDetectsBareURL() throws {
+        let text = try preparedParagraph("see https://example.com now", style: .plan)
+
+        let linked = text.runs.filter { $0.link != nil }
+        XCTAssertEqual(linked.count, 1)
+        XCTAssertEqual(linked.first?.link, URL(string: "https://example.com"))
+        XCTAssertEqual(String(text.characters[linked.first!.range]), "https://example.com")
+
+        let plain = try preparedParagraph("no link here at all", style: .plan)
+        XCTAssertNil(plain.runs.first { $0.link != nil })
+    }
+
+    /// A schemeless bare domain, which the markdown parser leaves unlinked, is
+    /// still detected and made clickable.
+    func testPrepareDetectsSchemelessURL() throws {
+        let text = try preparedParagraph("see example.com/docs now", style: .plan)
+
+        let linked = text.runs.filter { $0.link != nil }
+        XCTAssertEqual(linked.count, 1)
+        XCTAssertEqual(linked.first?.link, URL(string: "http://example.com/docs"))
+        XCTAssertEqual(String(text.characters[linked.first!.range]), "example.com/docs")
+    }
+
+    /// A markdown-syntax link keeps exactly one link run pointing at its URL —
+    /// bare-URL detection must not clobber or duplicate a parser-produced link,
+    /// and prose styling is unchanged.
+    func testPrepareKeepsMarkdownLinkSingle() throws {
+        let text = try preparedParagraph("open [the site](https://example.com) here", style: .plan)
+
+        let linked = text.runs.filter { $0.link != nil }
+        XCTAssertEqual(linked.count, 1)
+        XCTAssertEqual(linked.first?.link, URL(string: "https://example.com"))
+        XCTAssertEqual(String(text.characters[linked.first!.range]), "the site")
+        XCTAssertEqual(text.runs.first?.swiftUI.font,
+                       Font.system(size: MarkdownStyle.plan.bodySize))
+    }
+
     /// The font scale comes from the style, so `.compact` replies stay smaller.
     func testPrepareUsesCompactBodySize() throws {
         let text = try preparedParagraph("use `foo`", style: .compact)
