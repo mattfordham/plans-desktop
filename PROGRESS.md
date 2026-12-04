@@ -25,7 +25,7 @@ _None_
 - **#132** - Task status icon stale after status change until navigating away (completed 2026-11-24)
 
 ## Stats
-- Pending: 1
+- Pending: 2
 - Elaborated: 0
 - In Progress: 0
 - Review: 0
