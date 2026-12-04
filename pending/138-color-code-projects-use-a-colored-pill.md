@@ -3,7 +3,9 @@
 **ID:** 138
 **Created:** 2026-12-03T19:43
 **Type:** feature
-**Status:** elaborated
+**Status:** in-progress
+**Branch:** feature/138-color-code-projects-use-a-colored-pill
+**Worktree:** /Users/matt/Work/Open Source/plans-desktop/.worktrees/138-color-code-projects-use-a-colored-pill
 
 ## What
 Color code projects. Use a colored pill style for each project. This will distinguish projects in sidebar and in "all plans" lists

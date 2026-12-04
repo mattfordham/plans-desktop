@@ -1,18 +1,19 @@
 # Current Progress
 
-**Last updated:** 2026-11-30
+**Last updated:** 2026-12-03
 
 ## Active Work
 - **#137** - Links in agent output/questions/etc should be clickable (started 2026-12-03)
+- **#138** - Color code projects with colored pills (started 2026-12-03)
 
 ## Pending
-- **#137** - Links in agent output/questions/etc should be clickable
+_None_
 
 ## Elaborated
 _None_
 
 ## Review
-_None_
+- **#137** - Links in agent output/questions/etc should be clickable
 
 ## In Review
 _None_
@@ -25,9 +26,9 @@ _None_
 - **#132** - Task status icon stale after status change until navigating away (completed 2026-11-24)
 
 ## Stats
-- Pending: 1
-- Elaborated: 1
-- In Progress: 0
-- Review: 0
+- Pending: 0
+- Elaborated: 0
+- In Progress: 1
+- Review: 1
 - In Review: 0
 - Completed: 133
