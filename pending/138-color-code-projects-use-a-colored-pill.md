@@ -3,9 +3,8 @@
 **ID:** 138
 **Created:** 2026-12-03T19:43
 **Type:** feature
-**Status:** in-progress
+**Status:** review
 **Branch:** feature/138-color-code-projects-use-a-colored-pill
-**Worktree:** /Users/matt/Work/Open Source/plans-desktop/.worktrees/138-color-code-projects-use-a-colored-pill
 
 ## What
 Color code projects. Use a colored pill style for each project. This will distinguish projects in sidebar and in "all plans" lists
@@ -24,12 +23,12 @@ Add a centralized per-project color vocabulary (a curated fixed-hex palette plus
 - `Tests/PlansTests/ProjectColorTests.swift` (new) — determinism/palette tests
 
 ## How
-- [ ] Step 1: Write failing XCTest `Tests/PlansTests/ProjectColorTests.swift` — deterministic color for the same project path across calls, stable (non-randomized) hashing, distinct sample paths spread across the palette, palette size ≥ 8
-- [ ] Step 2: Implement `Sources/Plans/ProjectColor.swift`: curated fixed-hex palette (~10 hues distinguishable from the status palette) + pure `projectColor(forPath:)` using a stable FNV-1a hash (never Swift's seeded `Hasher`), reusing `Color(hex:)`; make tests pass
-- [ ] Step 3: Add a reusable, measurement-free `ProjectPill` view (name + path → capsule with `color.opacity(0.15)` fill and colored text, `lineLimit(1)`/tail truncation), mirroring the `PlanDetailView` status-pill idiom
-- [ ] Step 4: Wire the pill into `BrowserWindow.projectRow(_:)` (sidebar Projects section), keyed by `project.projectPath`
-- [ ] Step 5: Wire the pill into `TaskListView`'s `showsProjectLabel` branch (cross-project "all plans" lists), keeping the fixed `projectLabelWidth` column and truncation so layout doesn't shift
-- [ ] Step 6: Run targeted tests (`swift test --filter ProjectColorTests`) and `swift build`; fix any fallout
+- [x] Step 1: Write failing XCTest `Tests/PlansTests/ProjectColorTests.swift` — deterministic color for the same project path across calls, stable (non-randomized) hashing, distinct sample paths spread across the palette, palette size ≥ 8
+- [x] Step 2: Implement `Sources/Plans/ProjectColor.swift`: curated fixed-hex palette (~10 hues distinguishable from the status palette) + pure `projectColor(forPath:)` using a stable FNV-1a hash (never Swift's seeded `Hasher`), reusing `Color(hex:)`; make tests pass
+- [x] Step 3: Add a reusable, measurement-free `ProjectPill` view (name + path → capsule with `color.opacity(0.15)` fill and colored text, `lineLimit(1)`/tail truncation), mirroring the `PlanDetailView` status-pill idiom
+- [x] Step 4: Wire the pill into `BrowserWindow.projectRow(_:)` (sidebar Projects section), keyed by `project.projectPath`
+- [x] Step 5: Wire the pill into `TaskListView`'s `showsProjectLabel` branch (cross-project "all plans" lists), keeping the fixed `projectLabelWidth` column and truncation so layout doesn't shift
+- [x] Step 6: Run targeted tests (`swift test --filter ProjectColorTests`) and `swift build`; fix any fallout
 
 ## Verification
 - `swift test --filter ProjectColorTests` passes; `swift build` succeeds
@@ -63,10 +62,18 @@ Add a centralized per-project color vocabulary (a curated fixed-hex palette plus
 - [low] Palette collisions are acceptable: with ~10 curated hues, two projects may share a color when more than ~10 projects are registered. **Why:** a curated distinguishable palette beats generated hues for legibility; collisions only reduce (not break) the distinguishing value.
 
 ### Discovered during execution
-_To be filled during execution_
+- [low] Chose 10 specific Gruvbox-derived accent hexes for the project palette, deliberately avoiding the status palette's gray/teal/amber/blue/pink/green and the alarm red (0xcc6666). **Why:** the task asked for ~10 hues distinguishable from the status palette; these are spread around the wheel and sit in the Gruvbox family already established by the status palette for a consistent look.
+- [low] Exposed the mapping as a pure-static enum namespace `ProjectColor` with `palette`, `paletteCount`, `paletteIndex(forPath:)`, and `color(forPath:)` (rather than the task's suggested free function `projectColor(forPath:)`). **Why:** the segment guidance explicitly offered the enum-namespace option and said asserting on the palette index is fine; an integer index is far easier to unit-test deterministically than SwiftUI `Color` equality.
+- [high] Tests assert determinism via the integer `paletteIndex` (plus a pinned independent FNV-1a recomputation to prove no seeded `Hasher` is used) rather than comparing `Color` values. **Why:** segment guidance and the existing `TaskStatusGlanceTests` pattern; `Color` equality is awkward/fragile.
+- [low] In the sidebar `projectRow`, kept the starred/folder glyph as the `Label` icon and put the `ProjectPill` in the `Label` title slot (glyph + pill), rather than replacing the glyph entirely or dropping the pill alongside a plain `Text`. **Why:** the step required preserving the starred affordance; using `Label`'s icon/title split keeps the existing glyph, selection `.tag`, and trailing count layout untouched while swapping only the name rendering for the pill.
+- [low] In `TaskListView`'s `showsProjectLabel` branch, replaced the leading `Text(row.projectName)` with `ProjectPill(name:path:)` keyed by `row.projectPath`, keeping the same `.frame(width: projectLabelWidth, alignment: .leading)` and `OpenDetailOnTap` modifier, and dropped the now-redundant `.font/.foregroundStyle/.lineLimit/.truncationMode` (the pill owns its own styling and truncation). **Why:** the step required the fixed column width and truncation to be preserved so columns don't shift; the pill already does `lineLimit(1)` + tail truncation internally, so leaving the old text modifiers would be dead code.
 
 ## Changes
-_To be filled during execution_
+- Added `Sources/Plans/ProjectColor.swift` (new): `ProjectColor` enum namespace with a curated, doc-commented 10-entry hex palette (Gruvbox-family accents, distinct from status/alarm hues), seedless FNV-1a 32-bit `paletteIndex(forPath:)`, `color(forPath:)` reusing `Color(hex:)`, plus the measurement-free `ProjectPill` capsule view (`color.opacity(0.15)` fill, colored text, `lineLimit(1)` + tail truncation).
+- Added `Tests/PlansTests/ProjectColorTests.swift` (new): 8 tests — determinism (index + color), single-char sensitivity, pinned independent FNV-1a recomputation (proves no seeded `Hasher`), in-bounds edge-case paths, palette size ≥ 8, `paletteCount` consistency, spread across ≥ 5 hues over 40 paths. `swift test --filter ProjectColorTests`: 8/8 pass; `swift build` clean.
+- Modified `Sources/Plans/BrowserWindow.swift`: sidebar `projectRow(_:)` now renders `Label { ProjectPill(name:path:) } icon: { sidebar glyph }` — starred/folder glyph, selection `.tag`, trailing active-count, and drag reorder preserved; only the name rendering swapped for the pill.
+- Modified `Sources/Plans/TaskListView.swift`: `showsProjectLabel` branch renders `ProjectPill(name: row.projectName, path: row.projectPath)` in the same fixed `.frame(width: projectLabelWidth, alignment: .leading)` column with `OpenDetailOnTap` preserved; redundant text modifiers removed (pill owns its styling/truncation).
+- Final verification: `swift test --filter ProjectColorTests` 8/8 pass; `swift build` clean, no warnings.
 
 ## Notes
 _Additional context_

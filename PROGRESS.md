@@ -4,7 +4,6 @@
 
 ## Active Work
 - **#137** - Links in agent output/questions/etc should be clickable (started 2026-12-03)
-- **#138** - Color code projects with colored pills (started 2026-12-03)
 
 ## Pending
 _None_
@@ -14,6 +13,7 @@ _None_
 
 ## Review
 - **#137** - Links in agent output/questions/etc should be clickable
+- **#138** - Color code projects with colored pills
 
 ## In Review
 _None_
@@ -28,7 +28,7 @@ _None_
 ## Stats
 - Pending: 0
 - Elaborated: 0
-- In Progress: 1
-- Review: 1
+- In Progress: 0
+- Review: 2
 - In Review: 0
 - Completed: 133
