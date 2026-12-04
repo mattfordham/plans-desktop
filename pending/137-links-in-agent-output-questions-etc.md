@@ -3,9 +3,8 @@
 **ID:** 137
 **Created:** 2026-11-30T10:48
 **Type:** feature
-**Status:** in-progress
+**Status:** review
 **Branch:** feature/137-links-in-agent-output-questions-etc
-**Worktree:** /Users/matt/Work/Open Source/plans-desktop/.worktrees/137-links-in-agent-output-questions-etc
 
 ## What
 Links in agent output/questions/etc should be clickable
@@ -24,9 +23,9 @@ Add bare-URL link detection to the single inline-rich-text choke point, `Markdow
 - `Sources/Plans/PlanDetailView.swift` — hosts `MarkdownBlockView` (renders `Text(attributedString)` so links come through for free) and `RunLogContents` (routes `.text` chunks through it).
 
 ## How
-- [ ] Step 1: Add a failing test in `Tests/PlansTests/MarkdownPreparerTests.swift` asserting that a bare URL in a paragraph (e.g. `see https://example.com now`) produces an `AttributedString` whose matching run carries a `.link` attribute equal to that URL, and that a non-URL paragraph carries no `.link` run (RED).
-- [ ] Step 2: In `Sources/Plans/MarkdownPreparer.swift`, add bare-URL detection to `prepareInline`: after the existing font/inline-code styling, run `NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)` over the attributed string's plain characters and set `.link = url` on each matched range that does not already carry a `.link` (so existing markdown `[text](url)` links are preserved). Keep the helper pure. Make Step 1 pass (GREEN).
-- [ ] Step 3: Add a test asserting a markdown-syntax link `[text](https://example.com)` still yields a `.link` run (i.e. detection does not clobber or duplicate parser-produced links), and that `prepareInline` still styles prose/inline-code as before. Confirm all `MarkdownPreparerTests` pass.
+- [x] Step 1: Add a failing test in `Tests/PlansTests/MarkdownPreparerTests.swift` asserting that a bare URL in a paragraph (e.g. `see https://example.com now`) produces an `AttributedString` whose matching run carries a `.link` attribute equal to that URL, and that a non-URL paragraph carries no `.link` run (RED).
+- [x] Step 2: In `Sources/Plans/MarkdownPreparer.swift`, add bare-URL detection to `prepareInline`: after the existing font/inline-code styling, run `NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)` over the attributed string's plain characters and set `.link = url` on each matched range that does not already carry a `.link` (so existing markdown `[text](url)` links are preserved). Keep the helper pure. Make Step 1 pass (GREEN).
+- [x] Step 3: Add a test asserting a markdown-syntax link `[text](https://example.com)` still yields a `.link` run (i.e. detection does not clobber or duplicate parser-produced links), and that `prepareInline` still styles prose/inline-code as before. Confirm all `MarkdownPreparerTests` pass.
 - [ ] 👁 Step 4: Build and run the app (`./build.sh`), open a plan with agent output / a discuss reply / run-log text containing a URL, and confirm the URL renders as a clickable link that opens in the default browser, that surrounding text styling is unchanged, and that text selection still works.
 
 ## Verification
@@ -47,10 +46,30 @@ _To be filled during elaboration (if 3+ files affected)_
 - The attachment path was rewritten to use `~` instead of the absolute home directory, per the public-plans redaction convention.
 
 ### Discovered during execution
-_To be filled during execution_
+- [high] On this macOS/Swift toolchain, `AttributedString(markdown:options:)` with `.inlineOnlyPreservingWhitespace` ALREADY auto-links bare `https://`, `www.`, scheme-full `http`, and `foo@bar` emails — so the plan-predicted RED test for a bare `https://` URL passes against unmodified code. The `NSDataDetector` pass is still load-bearing: it links schemeless bare domains (`example.com/docs`) and `file://` URLs that the markdown parser leaves unlinked, and it covers the plain-text fallback branch. The genuine RED test uses `example.com/docs` (confirmed to fail without the detection call, pass with it). **Why:** had to find a URL form the parser misses to keep a meaningful failing test; verified by commenting out `linkBareURLs` and observing the schemeless test fail.
+- [high] Applied `linkBareURLs` in BOTH the markdown-success branch and the plain-text fallback branch of `prepareInline` (plan said "after styling, before returning" — the fallback had an early `return`, so detection was added there too). **Why:** a markdown parse failure would otherwise drop all link detection; keeps the "links everywhere" guarantee for the fallback.
+- [high] Used `AttributedString.Index(_:within:)` to map the backing `String` range to `AttributedString` indices, rather than `Range(nsRange, in: attributed)`. **Why:** `Range(_:in:)` is not available for `AttributedString`; the plan allowed converting through the backing String, which this does correctly. Idempotency is enforced by skipping any detected range that already contains a `.link` run, so parser-produced `[text](url)` links are never clobbered or duplicated.
+- [low] The elaboration assumption "bare file paths without a scheme are NOT linkified — NSDataDetector only catches schemed URLs" is partially inaccurate: NSDataDetector DOES link schemeless web domains (e.g. `example.com/docs` -> `http://example.com/docs`). It still does not link local filesystem paths like `Sources/Plans/Foo.swift`. **Why:** observed during API investigation; does not change scope but worth recording for the reviewer.
 
 ## Changes
-_To be filled during execution_
+Added bare-URL / schemeless-domain link detection to the single inline rich-text
+choke point so clickable links appear on every surface that renders through
+`MarkdownBlockView` (run-log text, discuss replies, plan sections,
+`ProjectDiscussionView`) with no view change.
+
+- `Sources/Plans/MarkdownPreparer.swift` — new private `linkBareURLs(in:)`
+  helper runs `NSDataDetector` (link type) over the attributed string's plain
+  characters and sets `.link` on each detected range that does not already
+  carry one (so parser-produced markdown links are preserved, not clobbered or
+  duplicated). Called at the end of both the markdown-success and plain-text
+  fallback branches of `prepareInline`. Range mapping uses
+  `AttributedString.Index(_:within:)`.
+- `Tests/PlansTests/MarkdownPreparerTests.swift` — added
+  `testPrepareDetectsBareURL` (bare `https://` becomes one `.link` run; plain
+  prose has none), `testPrepareDetectsSchemelessURL` (schemeless `example.com/docs`
+  that the markdown parser misses is detected — the genuine RED case), and
+  `testPrepareKeepsMarkdownLinkSingle` (a `[text](url)` link stays exactly one
+  `.link` run and prose styling is unchanged).
 
 ## Notes
 _Additional context_
