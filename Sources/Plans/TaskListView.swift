@@ -104,13 +104,13 @@ struct TaskListRow: View {
         HStack(spacing: ProjectCard.rowColumns.columnGap) {
             if showsProjectLabel {
                 // The owning project's name, leading the row so a cross-project
-                // list reads which project each task belongs to. Tapping it opens
-                // the plan detail like the other content cells.
-                Text(row.projectName)
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                // list reads which project each task belongs to. #138: rendered as
+                // a color-coded pill keyed by the row's stable `projectPath`,
+                // pinned leading in the SAME fixed-width column so the status/id/
+                // type/title columns still line up and the pill truncates within
+                // the width rather than widening the layout. Tapping it opens the
+                // plan detail like the other content cells.
+                ProjectPill(name: row.projectName, path: row.projectPath)
                     .frame(width: projectLabelWidth, alignment: .leading)
                     .modifier(OpenDetailOnTap(row: row, onOpenDetail: onOpenDetail))
             }

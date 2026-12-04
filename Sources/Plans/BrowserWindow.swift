@@ -359,12 +359,17 @@ struct BrowserWindow: View {
     private func projectRow(_ project: ProjectTasks) -> some View {
         let count = BrowserViewModel.activeCount(project)
         HStack {
-            Label(
-                project.projectName,
-                systemImage: BrowserViewModel.sidebarGlyph(
+            // #138: keep the starred/folder glyph as the row icon, but render the
+            // project name as a color-coded pill (keyed by the stable
+            // `projectPath`) so projects read as distinct at a glance. The glyph
+            // stays leading so the starred affordance is unchanged.
+            Label {
+                ProjectPill(name: project.projectName, path: project.projectPath)
+            } icon: {
+                Image(systemName: BrowserViewModel.sidebarGlyph(
                     starred: store.starredProjectPaths.contains(project.projectPath)
-                )
-            )
+                ))
+            }
             .lineLimit(1)
             Spacer(minLength: 4)
             if count > 0 {
