@@ -22,7 +22,7 @@
 - Step 1 predicted RED did not fail for a bare `https://` URL (parser auto-links it). Executor added a genuine RED test using a schemeless domain, verified by toggling the detection call off/on. TDD coverage preserved.
 
 ## Observations
-- Step 4: ⏳ Deferred to review (branch: feature/137-links-in-agent-output-questions-etc @ 404ba98) — not dependency for other steps; `swift build` confirmed clean by executor.
+- Step 4: ✓ User confirmed (branch: feature/137-links-in-agent-output-questions-etc @ 404ba98) (replayed at 21b1c8c) — not dependency for other steps; `swift build` confirmed clean by executor.
 
 ## Test Status
 `swift test --filter MarkdownPreparerTests` — 14 tests, 0 failures. `swift build` — clean. Full suite not run (segment rule).
