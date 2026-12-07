@@ -3,7 +3,8 @@
 **ID:** 137
 **Created:** 2026-11-30T10:48
 **Type:** feature
-**Status:** in-review
+**Status:** completed
+**Completed:** 2026-12-07T10:45
 **Branch:** feature/137-links-in-agent-output-questions-etc
 
 ## What
