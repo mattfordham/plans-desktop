@@ -3,7 +3,8 @@
 **ID:** 138
 **Created:** 2026-12-03T19:43
 **Type:** feature
-**Status:** in-review
+**Status:** completed
+**Completed:** 2026-12-07T10:45
 **Branch:** feature/138-color-code-projects-use-a-colored-pill
 
 ## What
@@ -74,6 +75,7 @@ Add a centralized per-project color vocabulary (a curated fixed-hex palette plus
 - Modified `Sources/Plans/BrowserWindow.swift`: sidebar `projectRow(_:)` now renders `Label { ProjectPill(name:path:) } icon: { sidebar glyph }` — starred/folder glyph, selection `.tag`, trailing active-count, and drag reorder preserved; only the name rendering swapped for the pill.
 - Modified `Sources/Plans/TaskListView.swift`: `showsProjectLabel` branch renders `ProjectPill(name: row.projectName, path: row.projectPath)` in the same fixed `.frame(width: projectLabelWidth, alignment: .leading)` column with `OpenDetailOnTap` preserved; redundant text modifiers removed (pill owns its styling/truncation).
 - Final verification: `swift test --filter ProjectColorTests` 8/8 pass; `swift build` clean, no warnings.
+- Review follow-ups (2026-12-07): replaced the palette with ten bright accents that clear 4.5:1 contrast on a dark background (test-asserted); pill shape changed from a capsule to a 5pt rounded rectangle; the pill renders solid with dark text on a selected row; added a right-click "Color" submenu on sidebar project rows (Automatic or one of the ten hues), persisted per project in UserDefaults via `PlansStore.projectColorOverrides` and resolved by `ProjectColor.paletteIndex(forPath:overrides:)`.
 
 ## Notes
 _Additional context_
