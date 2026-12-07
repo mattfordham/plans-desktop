@@ -13,43 +13,38 @@ import SwiftUI
 ///      explicit, fixed **FNV-1a (32-bit)** hash of the path's UTF-8 bytes — a
 ///      well-known, seedless algorithm — and reduce it modulo the palette size.
 ///
-///   2. **Visually distinct from the status palette.** The status glance palette
-///      (`TaskStatus.glanceColor`) owns gray/teal/amber/blue/pink/green; these
-///      project hues are chosen to read as a separate family so a project pill is
-///      never confused with a status pill. They are drawn from the Gruvbox
-///      "bright" accents plus a few extras, deliberately spread around the wheel.
+///   2. **Legible as text on dark surfaces.** The hue is used for the pill's
+///      TEXT as well as its tint, so every entry is a bright accent that clears
+///      WCAG AA (4.5:1) on the app's dark sidebar/list backgrounds (asserted in
+///      `ProjectColorTests`). Hues are spread around the wheel so neighbours
+///      stay tellable apart.
 ///
 /// `color(forPath:)` / `paletteIndex(forPath:)` are PURE static functions so the
 /// mapping is unit-testable without constructing any view (and without comparing
 /// SwiftUI `Color` equality — tests assert on the integer index instead).
 enum ProjectColor {
-    /// The curated project palette (index → hex → name / rationale). Chosen to be
-    /// mutually distinguishable AND distinct from the status palette
-    /// (`TaskStatus.glanceColor`). Ten hues spread around the wheel so even a
-    /// machine with many registered projects gets good separation.
-    ///
-    ///   0 → 0xb16286 → purple/magenta (Gruvbox bright purple; away from status pink)
-    ///   1 → 0xd65d0e → burnt orange    (warm, distinct from status amber 0xfabd2f)
-    ///   2 → 0x689d6a → sea green       (muted green; cooler than status 0x8ec07c)
-    ///   3 → 0x7c6f64 → warm taupe       (neutral-but-warm; distinct from status gray)
-    ///   4 → 0x076678 → deep cyan        (dark teal; distinct from status 0x83a598/0x458588)
-    ///   5 → 0xaf3a03 → rust red         (deep warm red; distinct from alarm 0xcc6666)
-    ///   6 → 0x8f3f71 → plum             (deep magenta, between purple and red)
-    ///   7 → 0x427b58 → forest green     (darker green accent; distinct from sea green)
-    ///   8 → 0xb57614 → ochre/gold       (brownish gold; distinct from bright amber)
-    ///   9 → 0x3c6ab3 → indigo/blue      (saturated blue; distinct from status blue 0x458588)
-    static let palette: [Color] = [
-        Color(hex: 0xb16286),
-        Color(hex: 0xd65d0e),
-        Color(hex: 0x689d6a),
-        Color(hex: 0x7c6f64),
-        Color(hex: 0x076678),
-        Color(hex: 0xaf3a03),
-        Color(hex: 0x8f3f71),
-        Color(hex: 0x427b58),
-        Color(hex: 0xb57614),
-        Color(hex: 0x3c6ab3),
+    /// The curated project palette as sRGB hex values (index → hue). Ten bright
+    /// accents spread around the wheel so even a machine with many registered
+    /// projects gets good separation.
+    private static let entries: [(name: String, hex: UInt32)] = [
+        ("Lavender", 0xc79bf0),
+        ("Orange", 0xfe8019),
+        ("Mint", 0x6fd3b0),
+        ("Sand", 0xd5c4a1),
+        ("Cyan", 0x5fc8e8),
+        ("Coral", 0xff7b6b),
+        ("Magenta", 0xe07bd0),
+        ("Lime", 0xb8cc3a),
+        ("Gold", 0xe5b567),
+        ("Blue", 0x5a9bf0),
     ]
+
+    static let paletteHex: [UInt32] = entries.map(\.hex)
+
+    /// Display names for the sidebar colour picker, index-aligned with `palette`.
+    static let paletteNames: [String] = entries.map(\.name)
+
+    static let palette: [Color] = paletteHex.map { Color(hex: $0) }
 
     /// The number of hues in the palette. Used as the modulus when reducing the
     /// hash to an index, and exposed so tests can assert the palette size (≥ 8)
@@ -71,19 +66,31 @@ enum ProjectColor {
         return Int(hash % UInt32(paletteCount))
     }
 
-    /// The stable project color for a project `path`. Deterministic across
-    /// launches; a thin wrapper over `paletteIndex(forPath:)` + `palette`.
-    static func color(forPath path: String) -> Color {
-        palette[paletteIndex(forPath: path)]
+    /// The palette index for `path` honouring the user's per-project choices
+    /// (`PlansStore.projectColorOverrides`, path → palette index). A missing or
+    /// out-of-range override falls back to the hashed index.
+    static func paletteIndex(forPath path: String, overrides: [String: Int]) -> Int {
+        if let chosen = overrides[path], palette.indices.contains(chosen) {
+            return chosen
+        }
+        return paletteIndex(forPath: path)
+    }
+
+    /// The project color for `path`: the user's chosen hue when one is set,
+    /// otherwise the stable hashed hue.
+    static func color(forPath path: String, overrides: [String: Int] = [:]) -> Color {
+        palette[paletteIndex(forPath: path, overrides: overrides)]
     }
 }
 
-/// A reusable, measurement-free colored pill identifying a project (#138),
-/// mirroring the status-pill idiom in `PlanDetailView` (capsule with a
-/// `color.opacity(0.15)` fill and colored text). Takes the project `name` (the
-/// display label, e.g. the titleized folder) and the stable `path` (the color
-/// seed — `ProjectTasks.projectPath`), so the color stays fixed to a project
-/// regardless of how its name renders.
+/// A reusable, measurement-free colored pill identifying a project (#138): a
+/// softly rounded rectangle tinted with the project hue, with the name in that
+/// hue. Takes the project `name` (the display label, e.g. the titleized folder)
+/// and the stable `path` (the color seed — `ProjectTasks.projectPath`), so the
+/// color stays fixed to a project regardless of how its name renders.
+///
+/// The palette is tuned for dark surfaces; in light mode the text is darkened
+/// toward black so it stays readable on the pale tint.
 ///
 /// Deliberately does NOT measure its own size (no `GeometryReader` size
 /// feedback) — see the #096 layout-loop history. It truncates the name with a
@@ -92,16 +99,39 @@ struct ProjectPill: View {
     let name: String
     let path: String
 
-    private var color: Color { ProjectColor.color(forPath: path) }
+    @Environment(\.colorScheme) private var colorScheme
+    /// `.increased` while the enclosing list row is selected (emphasized blue
+    /// highlight). A translucent tint turns muddy there, so the pill goes solid.
+    @Environment(\.backgroundProminence) private var backgroundProminence
+
+    @Environment(PlansStore.self) private var store
+
+    private var color: Color {
+        ProjectColor.color(forPath: path, overrides: store.projectColorOverrides)
+    }
+    private var isOnSelection: Bool { backgroundProminence == .increased }
+
+    private var textColor: Color {
+        if isOnSelection { return .black.opacity(0.85) }
+        return colorScheme == .dark ? color : color.mix(with: .black, by: 0.55)
+    }
+
+    private var fillColor: Color {
+        if isOnSelection { return color }
+        return color.opacity(colorScheme == .dark ? 0.18 : 0.28)
+    }
 
     var body: some View {
         Text(name)
             .font(.caption.weight(.medium))
             .lineLimit(1)
             .truncationMode(.tail)
-            .foregroundStyle(color)
-            .padding(.horizontal, 8)
+            .foregroundStyle(textColor)
+            .padding(.horizontal, 6)
             .padding(.vertical, 3)
-            .background(color.opacity(0.15), in: Capsule())
+            .background(
+                fillColor,
+                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+            )
     }
 }

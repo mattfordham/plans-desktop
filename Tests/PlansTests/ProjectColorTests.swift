@@ -97,4 +97,64 @@ final class ProjectColorTests: XCTestCase {
             "expected distinct paths to spread across at least 5 palette hues, got \(indices.count)"
         )
     }
+
+    // MARK: - Legibility
+
+    /// WCAG relative luminance of an sRGB hex.
+    private func luminance(_ hex: UInt32) -> Double {
+        func channel(_ value: UInt32) -> Double {
+            let c = Double(value & 0xFF) / 255
+            return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * channel(hex >> 16) + 0.7152 * channel(hex >> 8) + 0.0722 * channel(hex)
+    }
+
+    /// Every hue is used as pill TEXT on the app's dark surfaces, so each must
+    /// clear WCAG AA (4.5:1) against a dark sidebar/list background.
+    func testEveryPaletteHueIsLegibleOnDarkBackground() {
+        let background = luminance(0x2d2d2d)
+        for hex in ProjectColor.paletteHex {
+            let ratio = (luminance(hex) + 0.05) / (background + 0.05)
+            XCTAssertGreaterThanOrEqual(
+                ratio, 4.5,
+                String(format: "0x%06x has contrast %.2f on a dark background", hex, ratio)
+            )
+        }
+    }
+
+    func testPaletteHuesAreUnique() {
+        XCTAssertEqual(Set(ProjectColor.paletteHex).count, ProjectColor.paletteHex.count)
+    }
+
+    // MARK: - User overrides (sidebar colour picker)
+
+    func testOverrideWinsOverHashedIndex() {
+        let path = "/Users/example/Work/alpha"
+        let hashed = ProjectColor.paletteIndex(forPath: path)
+        let chosen = (hashed + 3) % ProjectColor.paletteCount
+        XCTAssertEqual(ProjectColor.paletteIndex(forPath: path, overrides: [path: chosen]), chosen)
+    }
+
+    func testOverrideForAnotherProjectIsIgnored() {
+        let path = "/Users/example/Work/alpha"
+        XCTAssertEqual(
+            ProjectColor.paletteIndex(forPath: path, overrides: ["/Users/example/Work/beta": 0]),
+            ProjectColor.paletteIndex(forPath: path)
+        )
+    }
+
+    /// A stale index (e.g. saved before the palette shrank) falls back to the
+    /// hashed colour instead of crashing on an out-of-range subscript.
+    func testOutOfRangeOverrideFallsBackToHash() {
+        let path = "/Users/example/Work/alpha"
+        let hashed = ProjectColor.paletteIndex(forPath: path)
+        for stale in [-1, ProjectColor.paletteCount, 999] {
+            XCTAssertEqual(ProjectColor.paletteIndex(forPath: path, overrides: [path: stale]), hashed)
+        }
+    }
+
+    func testEveryPaletteHueHasAName() {
+        XCTAssertEqual(ProjectColor.paletteNames.count, ProjectColor.paletteCount)
+        XCTAssertEqual(Set(ProjectColor.paletteNames).count, ProjectColor.paletteCount)
+    }
 }

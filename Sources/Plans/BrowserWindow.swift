@@ -379,6 +379,37 @@ struct BrowserWindow: View {
             }
         }
         .tag(SidebarSelection.project(project.projectPath))
+        .contextMenu { projectColorMenu(for: project.projectPath) }
+    }
+
+    /// The sidebar project row's "Color" submenu (#138): Automatic (the stable
+    /// hashed hue) or one of the palette hues, saved per project in
+    /// `store.projectColorOverrides`.
+    @ViewBuilder
+    private func projectColorMenu(for path: String) -> some View {
+        let choice = Binding<Int?>(
+            get: {
+                store.projectColorOverrides[path].flatMap {
+                    ProjectColor.palette.indices.contains($0) ? $0 : nil
+                }
+            },
+            set: { store.projectColorOverrides[path] = $0 }
+        )
+        Picker("Color", selection: choice) {
+            Text("Automatic").tag(Int?.none)
+            Divider()
+            ForEach(ProjectColor.palette.indices, id: \.self) { index in
+                Label {
+                    Text(ProjectColor.paletteNames[index])
+                } icon: {
+                    Image(systemName: "circle.fill")
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(ProjectColor.palette[index])
+                }
+                .tag(Int?.some(index))
+            }
+        }
+        .pickerStyle(.menu)
     }
 
     // MARK: - Content column (#094)

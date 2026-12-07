@@ -188,6 +188,14 @@ final class PlansStore {
         didSet { defaults.set(Array(starredProjectPaths), forKey: Self.starredProjectsKey) }
     }
 
+    /// The user's per-project colour choices (#138): `projectPath` → index into
+    /// `ProjectColor.palette`. A project with no entry gets its stable hashed
+    /// colour. Persisted to `projectColorOverridesKey` in `defaults` on every
+    /// set. NEVER written to `.plans/` — UserDefaults is the only sink.
+    var projectColorOverrides: [String: Int] = [:] {
+        didSet { defaults.set(projectColorOverrides, forKey: Self.projectColorOverridesKey) }
+    }
+
     /// A non-persisted "open the New Plan form" trigger (#034). Bridges the
     /// scene-level ⌘N menu command (in `PlansApp`) to `BrowserWindow`'s sheet
     /// state: the menu command can't reach the window's `@State`, so it bumps
@@ -302,6 +310,9 @@ final class PlansStore {
 
     /// UserDefaults key for the persisted task-list grouping dimension (#094).
     private static let taskGroupKey = "taskGroup"
+
+    /// UserDefaults key for the persisted per-project colour choices (#138).
+    private static let projectColorOverridesKey = "projectColorOverrides"
 
     /// UserDefaults key for the persisted starred project paths (#035). The
     /// stored value is `Array(starredProjectPaths)` (UserDefaults stores arrays).
@@ -550,6 +561,9 @@ final class PlansStore {
         // back into the `Set`. Assigning the backing field avoids the `didSet`
         // re-persisting the just-read value.
         _starredProjectPaths = Set(defaults.stringArray(forKey: Self.starredProjectsKey) ?? [])
+        // Load persisted per-project colour choices (#138).
+        _projectColorOverrides =
+            defaults.dictionary(forKey: Self.projectColorOverridesKey) as? [String: Int] ?? [:]
         // Load persisted capture drafts (#031): decode the stored JSON `Data`,
         // defaulting to an empty map on missing/corrupt data. Assigning the
         // backing field avoids the `didSet` re-persisting the just-read value.

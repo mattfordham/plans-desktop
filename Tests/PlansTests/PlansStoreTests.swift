@@ -1445,6 +1445,28 @@ final class PlansStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.starredProjectPaths, ["/proj2"])
     }
 
+    // MARK: - Project colour overrides (#138, persisted to injected UserDefaults)
+
+    func testProjectColorOverridesDefaultToEmpty() throws {
+        let reader = try makeReader(projectPaths: [])
+        let store = PlansStore(registryReader: reader, defaults: makeDefaults())
+
+        XCTAssertTrue(store.projectColorOverrides.isEmpty)
+    }
+
+    func testProjectColorOverridesPersistAcrossStoreInstances() throws {
+        let reader = try makeReader(projectPaths: [])
+        let defaults = makeDefaults()
+
+        let store = PlansStore(registryReader: reader, defaults: defaults)
+        store.projectColorOverrides["/proj1"] = 4
+        store.projectColorOverrides["/proj2"] = 7
+        store.projectColorOverrides["/proj2"] = nil
+
+        let reloaded = PlansStore(registryReader: reader, defaults: defaults)
+        XCTAssertEqual(reloaded.projectColorOverrides, ["/proj1": 4])
+    }
+
     // MARK: - New Plan trigger (non-persisted ⌘N → sheet bridge, #034)
 
     func testRequestNewPlanIncrementsTrigger() throws {
