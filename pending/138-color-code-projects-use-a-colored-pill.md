@@ -3,7 +3,7 @@
 **ID:** 138
 **Created:** 2026-12-03T19:43
 **Type:** feature
-**Status:** review
+**Status:** in-review
 **Branch:** feature/138-color-code-projects-use-a-colored-pill
 
 ## What
