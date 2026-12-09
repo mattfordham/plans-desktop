@@ -26,7 +26,7 @@
 _None_
 
 ## Observations
-- Step 6: ⏳ Deferred to review (branch: feature/139-fold-verbose-agent-output-behind-pills @ 21b1c8cef633fab30bf48f2faac4016142928edb) — visual confirmation to run in /plan-review 139.
+- Step 6: ✓ User confirmed (branch: feature/139-fold-verbose-agent-output-behind-pills @ 21b1c8cef633fab30bf48f2faac4016142928edb) (replayed at 7491df1b62c9f4c97c61bb359276278724a76bc0) — visual confirmation to run in /plan-review 139.
 
 ## Test Status
 swift test --filter PlanDetailViewTests: PASS — 112 tests, 0 failures (8 new group/summary cases). swift build clean, no new warnings.

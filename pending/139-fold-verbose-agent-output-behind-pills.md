@@ -3,7 +3,7 @@
 **ID:** 139
 **Created:** 2026-12-08T22:10
 **Type:** feature
-**Status:** review
+**Status:** in-review
 **Branch:** feature/139-fold-verbose-agent-output-behind-pills
 
 ## What
