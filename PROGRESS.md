@@ -25,7 +25,7 @@ _None_
 - **#134** - Allow Elaborate (and Execute) on a Blocked Plan (completed 2026-11-25)
 
 ## Stats
-- Pending: 1
+- Pending: 2
 - Elaborated: 0
 - In Progress: 0
 - Review: 0
