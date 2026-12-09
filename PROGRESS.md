@@ -3,10 +3,10 @@
 **Last updated:** 2026-12-07
 
 ## Active Work
-_None_
+- **#139** - Fold verbose agent output behind collapsible pills in the dock transcript (started 2026-12-09)
 
 ## Pending
-- **#139** - Fold verbose agent output behind collapsible pills in the dock transcript
+_None_
 
 ## Elaborated
 _None_
@@ -25,9 +25,9 @@ _None_
 - **#134** - Allow Elaborate (and Execute) on a Blocked Plan (completed 2026-11-25)
 
 ## Stats
-- Pending: 2
+- Pending: 1
 - Elaborated: 0
-- In Progress: 0
+- In Progress: 1
 - Review: 0
 - In Review: 0
 - Completed: 135
