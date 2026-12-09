@@ -143,6 +143,119 @@ final class PlanDetailViewTests: XCTestCase {
         XCTAssertNil(RunLogContents.scrollTarget(for: []))
     }
 
+    // MARK: - RunLogContents.group (#139)
+
+    /// A contiguous run of ≥ 2 `.activity` events folds into one `.toolRun`
+    /// carrying exactly those events in order.
+    func testGroupFoldsContiguousActivityRunIntoOneToolRun() {
+        let a = LoggedEvent(event: .activity(tool: "Read", detail: nil))
+        let b = LoggedEvent(event: .activity(tool: "Grep", detail: "pattern"))
+        let c = LoggedEvent(event: .activity(tool: "Bash", detail: nil))
+
+        let groups = RunLogContents.group([a, b, c])
+
+        XCTAssertEqual(groups, [.toolRun([a, b, c])])
+    }
+
+    /// A lone `.activity` (run of length 1) stays a `.single`, never a
+    /// one-element `.toolRun`.
+    func testGroupKeepsSingleActivityAsSingle() {
+        let a = LoggedEvent(event: .activity(tool: "Read", detail: nil))
+
+        let groups = RunLogContents.group([a])
+
+        XCTAssertEqual(groups, [.single(a)])
+    }
+
+    /// A `.text` between two `.activity` runs breaks the fold: two separate
+    /// `.toolRun`s with the `.text` passed through as a `.single` between them.
+    func testGroupSplitsActivityRunsAroundInterveningText() {
+        let a = LoggedEvent(event: .activity(tool: "Read", detail: nil))
+        let b = LoggedEvent(event: .activity(tool: "Grep", detail: nil))
+        let narr = LoggedEvent(event: .text(chunk: "thinking"))
+        let c = LoggedEvent(event: .activity(tool: "Bash", detail: nil))
+        let d = LoggedEvent(event: .activity(tool: "Edit", detail: nil))
+
+        let groups = RunLogContents.group([a, b, narr, c, d])
+
+        XCTAssertEqual(
+            groups,
+            [.toolRun([a, b]), .single(narr), .toolRun([c, d])]
+        )
+    }
+
+    /// A `.denied` between two `.activity` runs likewise breaks the fold into
+    /// two `.toolRun`s with the `.denied` as a `.single` between them.
+    func testGroupSplitsActivityRunsAroundInterveningDenied() {
+        let a = LoggedEvent(event: .activity(tool: "Read", detail: nil))
+        let b = LoggedEvent(event: .activity(tool: "Grep", detail: nil))
+        let denied = LoggedEvent(event: .denied(tool: "WebFetch"))
+        let c = LoggedEvent(event: .activity(tool: "Bash", detail: nil))
+        let d = LoggedEvent(event: .activity(tool: "Edit", detail: nil))
+
+        let groups = RunLogContents.group([a, b, denied, c, d])
+
+        XCTAssertEqual(
+            groups,
+            [.toolRun([a, b]), .single(denied), .toolRun([c, d])]
+        )
+    }
+
+    /// Interleaved `.text`/`.activity` where no activity run reaches length 2
+    /// preserves exact source order as all `.single`s.
+    func testGroupPreservesInterleavedOrder() {
+        let t1 = LoggedEvent(event: .text(chunk: "one"))
+        let a1 = LoggedEvent(event: .activity(tool: "Read", detail: nil))
+        let t2 = LoggedEvent(event: .text(chunk: "two"))
+        let a2 = LoggedEvent(event: .activity(tool: "Grep", detail: nil))
+        let t3 = LoggedEvent(event: .text(chunk: "three"))
+
+        let groups = RunLogContents.group([t1, a1, t2, a2, t3])
+
+        XCTAssertEqual(
+            groups,
+            [.single(t1), .single(a1), .single(t2), .single(a2), .single(t3)]
+        )
+    }
+
+    /// An empty list yields no groups.
+    func testGroupOfEmptyListYieldsNoGroups() {
+        XCTAssertEqual(RunLogContents.group([]), [])
+    }
+
+    // MARK: - RunLogContents.toolRunSummary (#139)
+
+    /// The summary reports the step count and the distinct tool names in
+    /// first-seen order, joined by ", " after a " · " separator.
+    func testToolRunSummaryCountsStepsAndListsDistinctNames() {
+        let lines = [
+            LoggedEvent(event: .activity(tool: "Read", detail: nil)),
+            LoggedEvent(event: .activity(tool: "Grep", detail: nil)),
+            LoggedEvent(event: .activity(tool: "Bash", detail: nil)),
+        ]
+
+        XCTAssertEqual(
+            RunLogContents.toolRunSummary(lines),
+            "3 steps · Read, Grep, Bash"
+        )
+    }
+
+    /// Repeated tool names are de-duplicated (first-seen order kept) while the
+    /// step count still reflects every event.
+    func testToolRunSummaryDeduplicatesNamesButCountsEveryStep() {
+        let lines = [
+            LoggedEvent(event: .activity(tool: "Read", detail: nil)),
+            LoggedEvent(event: .activity(tool: "Read", detail: "again")),
+            LoggedEvent(event: .activity(tool: "Grep", detail: nil)),
+            LoggedEvent(event: .activity(tool: "Read", detail: nil)),
+        ]
+
+        XCTAssertEqual(
+            RunLogContents.toolRunSummary(lines),
+            "4 steps · Read, Grep"
+        )
+    }
+
     // MARK: - AgentDock.transcriptScrollKey (#121)
 
     /// The bug: the transcript auto-follow keyed on `segments.count` alone, so a

@@ -1791,6 +1791,71 @@ struct RunLogContents: View {
         lines.last?.id
     }
 
+    /// A render-time grouping of the log's `LoggedEvent`s (#139): a contiguous
+    /// run of two-or-more `.activity` tool-call rows folds into a single
+    /// collapsible `.toolRun`; everything else (narration `.text`, `.denied`,
+    /// a lone `.activity`, and every other case) passes through as `.single`.
+    /// Pure value over the enum case — it NEVER string-parses a tool's prefix.
+    enum RunLogGroup: Identifiable, Equatable {
+        /// A folded run of ≥ 2 contiguous `.activity` events.
+        case toolRun([LoggedEvent])
+        /// A single pass-through event rendered exactly as before.
+        case single(LoggedEvent)
+
+        /// A stable id derived from the group's first `LoggedEvent.id`, so the
+        /// collapse-state set and `ForEach` keep identity across re-renders.
+        var id: String {
+            switch self {
+            case let .toolRun(events): return "toolrun-\(events.first?.id.uuidString ?? "")"
+            case let .single(event): return event.id.uuidString
+            }
+        }
+    }
+
+    /// Folds contiguous runs of `.activity` events of length ≥ 2 into a
+    /// `.toolRun`; passes everything else through as `.single`. Pure/static so
+    /// it unit-tests directly. (#139)
+    static func group(_ lines: [LoggedEvent]) -> [RunLogGroup] {
+        var groups: [RunLogGroup] = []
+        var pending: [LoggedEvent] = []
+
+        func flush() {
+            if pending.count >= 2 {
+                groups.append(.toolRun(pending))
+            } else {
+                groups.append(contentsOf: pending.map { .single($0) })
+            }
+            pending.removeAll(keepingCapacity: true)
+        }
+
+        for logged in lines {
+            if case .activity = logged.event {
+                pending.append(logged)
+            } else {
+                flush()
+                groups.append(.single(logged))
+            }
+        }
+        flush()
+        return groups
+    }
+
+    /// The collapsed pill label for a `.toolRun` (#139): a step count plus the
+    /// distinct tool names in first-seen order — e.g. `"5 steps · Read, Grep,
+    /// Bash"`. Pure/static so it unit-tests directly.
+    static func toolRunSummary(_ lines: [LoggedEvent]) -> String {
+        var names: [String] = []
+        for logged in lines {
+            if case let .activity(tool, _) = logged.event, !names.contains(tool) {
+                names.append(tool)
+            }
+        }
+        let count = lines.count
+        let steps = "\(count) step\(count == 1 ? "" : "s")"
+        guard !names.isEmpty else { return steps }
+        return "\(steps) · \(names.joined(separator: ", "))"
+    }
+
     /// Whether the red failure banner should be shown. Pure so it's unit
     /// testable without constructing the view. (#117: moved here from the
     /// deleted `RunProgressSheet`.)
@@ -1837,6 +1902,12 @@ struct RunLogContents: View {
     /// renders its lines as a plain non-scrolling `VStack` — no inner `ScrollView`,
     /// no inner `ScrollViewReader`, and no 360pt cap clipping content mid-line.
     var inline: Bool = false
+
+    /// Which `.toolRun` groups are currently expanded, keyed by the group's
+    /// stable `RunLogGroup.id` (#139). Folded tool runs are COLLAPSED by default;
+    /// tapping the pill inserts its id here. Ephemeral `@State` — no persistence,
+    /// no size measurement (#096), expansion is a pure @State + conditional view.
+    @State private var expandedToolRuns: Set<String> = []
 
     /// Whether the log list renders through its own scroll container. Pure so the
     /// view-body path swap is unit-testable (#096: no size measurement). The dock
@@ -1972,10 +2043,16 @@ struct RunLogContents: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            ForEach(lines) { logged in
-                lineView(logged.event)
-                    .id(logged.id)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(Self.group(lines)) { group in
+                switch group {
+                case let .single(logged):
+                    lineView(logged.event)
+                        .id(logged.id)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                case let .toolRun(events):
+                    toolRunPill(id: group.id, events: events)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
         .padding(.horizontal, edgeToEdge ? horizontalPadding : 8)
@@ -1987,6 +2064,47 @@ struct RunLogContents: View {
         // frame instead of hugging the narrow placeholder until log lines
         // (which already carry `maxWidth: .infinity`) arrive.
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The collapsible pill for a folded `.toolRun` group (#139). Collapsed by
+    /// default: a chevron row showing `toolRunSummary(...)`; tapping it toggles
+    /// `expandedToolRuns`, which reveals the contained `.activity` rows rendered
+    /// by the existing `lineView`. Mirrors `AgentDock.runSegment`'s disclosure
+    /// idiom. Expansion is pure @State + conditional view inclusion — no size
+    /// measurement (#096).
+    @ViewBuilder
+    private func toolRunPill(id: String, events: [LoggedEvent]) -> some View {
+        let expanded = expandedToolRuns.contains(id)
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    if expanded { expandedToolRuns.remove(id) } else { expandedToolRuns.insert(id) }
+                }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .imageScale(.small)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                    Text(Self.toolRunSummary(events))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                ForEach(events) { logged in
+                    lineView(logged.event)
+                        .id(logged.id)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
     }
 
     @ViewBuilder
