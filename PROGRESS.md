@@ -6,7 +6,7 @@
 _None_
 
 ## Pending
-_None_
+- **#139** - Fold verbose agent output behind collapsible pills in the dock transcript
 
 ## Elaborated
 _None_
@@ -25,7 +25,7 @@ _None_
 - **#134** - Allow Elaborate (and Execute) on a Blocked Plan (completed 2026-11-25)
 
 ## Stats
-- Pending: 0
+- Pending: 1
 - Elaborated: 0
 - In Progress: 0
 - Review: 0
