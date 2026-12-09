@@ -3,8 +3,9 @@
 **ID:** 139
 **Created:** 2026-12-08T22:10
 **Type:** feature
-**Status:** in-review
+**Status:** completed
 **Branch:** feature/139-fold-verbose-agent-output-behind-pills
+**Completed:** 2026-12-09T09:55
 
 ## What
 It seems like the output, the agent output that I see inside of the app is more verbose than what I see within Claude Code. Perhaps Claude Code folds certain things together and puts them behind sort of pill UI for collapsed contiguous sections, perhaps something like that.
