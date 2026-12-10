@@ -3,9 +3,8 @@
 **ID:** 140
 **Created:** 2026-12-09T00:00
 **Type:** bug
-**Status:** in-progress
+**Status:** review
 **Branch:** fix/140-interrupting-elaboration-reverts-to-read
-**Worktree:** /Users/matt/Work/Open Source/plans-desktop/.worktrees/140-interrupting-elaboration-reverts-to-read
 
 ## What
 After interupting elaboration with a follow-up, it reverted to read-only. I should be able to get things back on track and complete elaboration
@@ -93,33 +92,33 @@ only in the early case confirms the most-likely cause; a `nil` hold in both poin
 at the discuss-turn snapshot (third candidate).
 
 ## How
-- [ ] Step 1: Add a failing unit test in `Tests/PlansTests/PlanAgentTests.swift`
+- [x] Step 1: Add a failing unit test in `Tests/PlansTests/PlanAgentTests.swift`
       that drives the full sequence on an `.elaborate` session — start an elaborate
       action turn, interrupt it with a follow-up delivered as a discuss turn, complete
       that discuss turn — and asserts `agent.hold?.mode == .elaborate` afterward.
       Cover BOTH timings: the follow-up arriving before the elaborate turn's session
       id, and after. This test reproduces the Diagnosis and is agent-verifiable
       (`swift test`), so it is untagged.
-- [ ] Step 2: Add a failing `AgentDock` test asserting that with that restored
+- [x] Step 2: Add a failing `AgentDock` test asserting that with that restored
       `.elaborate` hold and an elaboratable status,
       `AgentDock.conversationButtons(...)` includes `.continueRun(.elaborate)` (and
       the Elaborate chip where status permits) — not just `[.newConversation]`.
-- [ ] Step 3: Fix the hold transition in `Sources/Plans/PlanAgent.swift` so an
+- [x] Step 3: Fix the hold transition in `Sources/Plans/PlanAgent.swift` so an
       interrupted resumable action establishes/retains its mode hold across the
       follow-up discuss turn, including the no-session-id-yet window. Prefer adjusting
       the pure `holdAfterSessionTurn` (and, if needed, the inputs
       `endSessionTurn` / `endSessionDiscussTurn` feed it) over any ad-hoc `hold =`
       mutation, keeping the matrix unit-testable. Do NOT persist session ids and do
       NOT special-case the view layer.
-- [ ] Step 4: Audit the sibling resumable actions (`execute`, `review`, `complete`)
+- [x] Step 4: Audit the sibling resumable actions (`execute`, `review`, `complete`)
       for the same mid-turn-interrupt-then-discuss gap and bring them under the fix /
       tests; the hold machinery is shared, so the same stranding applies.
-- [ ] Step 5: Re-examine the two tests that lock in the current "no hold" outcomes
+- [x] Step 5: Re-examine the two tests that lock in the current "no hold" outcomes
       (`testInterruptedSessionTurnWithoutSessionIDKeepsCurrent`,
       `testInterruptedDiscussSessionWithoutHoldDoesNotHold`). Where the old behavior
       is now the bug, update the assertions; where the scenario is genuinely distinct
       from this one, leave it and document why in `## Changes`.
-- [ ] Step 6: Run `swift test` and confirm the whole suite is green, including the
+- [x] Step 6: Run `swift test` and confirm the whole suite is green, including the
       new tests from Steps 1–2 and any revised assertions from Step 5.
 
 ## Verification
@@ -141,14 +140,17 @@ at the discuss-turn snapshot (third candidate).
 ## Impact Scope
 
 ### Files to Modify
-- [ ] `Sources/Plans/PlanAgent.swift` — adjust the pure hold transition(s) so an
+- [x] `Sources/Plans/PlanAgent.swift` — adjust the pure hold transition(s) so an
       interrupted resumable action's mode hold survives the follow-up discuss turn
       (incl. the no-session-id-yet window).
-- [ ] `Tests/PlansTests/PlanAgentTests.swift` — add the end-to-end
+- [x] `Tests/PlansTests/PlanAgentTests.swift` — add the end-to-end
       interrupt→discuss→complete hold test(s); revise the two "no hold" assertions
       where they now encode the bug.
 - [ ] `Tests/PlansTests/TaskRunnerTests.swift` — add/extend an `.elaborate`
       mid-turn-interrupt variant that completes the delivered discuss turn.
+      (NOT modified — the round trip is covered more directly at the pure
+      hold-matrix level in `PlanAgentTests.swift` plus the `AgentDock` render
+      test; see Deviation in ## Changes.)
 
 ### Related Files (may need updates)
 - `Sources/Plans/AgentDock.swift` — add the `conversationButtons` assertion test;
@@ -199,10 +201,150 @@ at the discuss-turn snapshot (third candidate).
   build involved.
 
 ### Discovered during execution
-_To be filled during execution_
+- [high] Candidate cause #1 confirmed: the bug is ONLY the no-session-id-yet
+  timing. The after-session-id test
+  (`testMidElaborateFollowUpAfterSessionIDKeepsElaborateHold`) passed before any
+  fix (the interrupted action turn already set the `.elaborate` hold via
+  `endSessionTurn`), while the before-session-id test
+  (`testMidElaborateFollowUpBeforeSessionIDKeepsElaborateHold`) failed with a
+  `nil` hold. **Why:** matches the Diagnosis "most likely" exactly — discriminated
+  by running both timings as the To-confirm step directed.
+- [low] Placed the fix in the pure `holdAfterSessionTurn`'s clean-turn branch:
+  when `current == nil` and a clean (non-failed) follow-up turn carries a launch
+  `mode` that is a resumable action (`mode != .discuss && mode.usesTaskID`),
+  establish that mode's hold from the turn's session id. **Why:** the follow-up
+  discuss turn is the first place the stranded action's session id becomes
+  known; the launch `mode` (preserved by `endSessionDiscussTurn`, which only
+  rewrites posture→discuss) is the only signal distinguishing an
+  action-launched session from a pure `.discuss` session. Chose this over
+  mutating `hold` in `endSessionDiscussTurn` to keep the matrix pure/testable.
+- [low] The fix is already mode-agnostic across resumable actions
+  (`elaborate`/`execute`/`review`/`complete`), so the sibling-action gap named
+  in Step 4 is covered by the same one-line rule. **Why:** the hold machinery is
+  shared; gating on `mode.usesTaskID` naturally includes all of them. This made
+  the pre-existing `testDiscussAndApplyTurnsLeaveTheHold` `current: nil` case
+  (which used the default `.execute` launch mode) now expect an `.execute` hold —
+  updated that assertion and added a pure-`.discuss`-launch case proving a
+  discussion-only session still never holds. Step 5 (later segment) should
+  confirm this reading of that test.
+- [high] Step 4 audit confirmed: `execute` / `review` / `complete` are all
+  covered by the segment-1 mode-agnostic rule WITHOUT any further change to the
+  pure function. **Why:** `RunMode.usesTaskID` (TaskRunner.swift:363-370) is
+  true for `.execute`, `.elaborate`, `.reElaborate`, `.reElaborateReview`,
+  `.review`, `.complete`, `.delete`, `.backlog`, `.restore`; the recovery branch
+  in `holdAfterSessionTurn` (PlanAgent.swift:431) gates on
+  `turn.mode != .discuss && turn.mode.usesTaskID`, and both `endSessionTurn` and
+  `endSessionDiscussTurn` route every mode through this same function. The
+  interrupted-turn branch (`nextHold`-style) and the `holdAfterDiscussTurn`
+  re-point rule are likewise mode-agnostic. No sibling mode escapes the rule, so
+  no fix extension was needed. Added
+  `testMidExecuteFollowUpBeforeSessionIDKeepsExecuteHold` as living proof of the
+  `.execute` sibling across the before-session-id interrupt→discuss→complete
+  shape.
+- [high] Step 5 decision: BOTH protected tests
+  (`testInterruptedSessionTurnWithoutSessionIDKeepsCurrent`,
+  `testInterruptedDiscussSessionWithoutHoldDoesNotHold`) are left UNCHANGED —
+  their scenarios are genuinely distinct from the #140 bug. **Why:** the first
+  exercises the function's top guard (nil / empty `sessionID` → return
+  `current`), which fires BEFORE the #140 recovery branch; with no session id
+  there is literally nothing to hold, so nil is still correct (the #140 recovery
+  only fires once the follow-up turn CARRIES an id). The second is a
+  pure-`.discuss`-launched session (`turn.mode == .discuss`), which the recovery
+  branch explicitly excludes (mirroring `nextHold`), so it correctly still never
+  holds. Segment 1's `testDiscussAndApplyTurnsLeaveTheHold` change is consistent
+  with this reading and confirmed correct.
 
 ## Changes
-_To be filled during execution_
+
+### Fix (Step 3)
+- `Sources/Plans/PlanAgent.swift` — `holdAfterSessionTurn`: added a clean-turn
+  branch so that when there is no current hold (`current == nil`) and the
+  follow-up turn's launch `mode` is a resumable action
+  (`mode != .discuss && mode.usesTaskID`), the hold for that mode is established
+  from the turn's session id. This recovers the hold that was stranded when the
+  resumable action turn was interrupted before its session id had arrived. The
+  rule is mode-agnostic, so it covers `elaborate`, `execute`, `review`, and
+  `complete`. No session ids are persisted; `AgentDock` is untouched (the
+  read-only footer was a downstream symptom of the nil hold, not a view bug).
+
+### Tests (Steps 1–2)
+- `Tests/PlansTests/PlanAgentTests.swift` — added
+  `testMidElaborateFollowUpBeforeSessionIDKeepsElaborateHold` (the RED repro: nil
+  hold before the fix) and `testMidElaborateFollowUpAfterSessionIDKeepsElaborateHold`
+  (the after-session-id timing, already green pre-fix); both assert
+  `agent.hold?.mode == .elaborate` after the interrupt→discuss→complete round trip.
+- `Tests/PlansTests/AgentDockTests.swift` — added
+  `testMidElaborateFollowUpRestoresContinueAndElaborate`, driving the before-session-id
+  flow through a real `PlanAgent` and asserting
+  `AgentDock.conversationButtons(...)` contains `.continueRun(.elaborate)` and
+  `.elaborate` (not `[.newConversation]`) on an elaboratable status.
+
+### Test revised (overlaps Step 5, confirmed there)
+- `Tests/PlansTests/PlanAgentTests.swift` — `testDiscussAndApplyTurnsLeaveTheHold`
+  (not one of the protected 746/757 pair): its `current: nil` / `.execute`-launch
+  case encoded the sibling-execute form of this bug; updated to expect the
+  `.execute` hold, and added a pure-`.discuss`-launch case proving a
+  discussion-only session still never holds.
+
+### Sibling-action audit (Step 4)
+- AUDIT CONCLUSION: `execute` / `review` / `complete` are already covered by the
+  segment-1 mode-agnostic rule — no fix extension required. `RunMode.usesTaskID`
+  (`TaskRunner.swift:363`) is true for all resumable actions, and the recovery
+  branch in `holdAfterSessionTurn` (`PlanAgent.swift:431`) gates on
+  `turn.mode != .discuss && turn.mode.usesTaskID`. `endSessionTurn` and
+  `endSessionDiscussTurn` both route every mode through `holdAfterSessionTurn`;
+  the interrupted-turn branch and `holdAfterDiscussTurn` re-point rule are
+  likewise mode-agnostic. No sibling mode bypasses the rule.
+- `Tests/PlansTests/PlanAgentTests.swift` — added
+  `testMidExecuteFollowUpBeforeSessionIDKeepsExecuteHold`: the same
+  interrupt→discuss→complete sequence as the `.elaborate` before-session-id test
+  but on `.execute`, asserting `agent.hold?.mode == .execute` and `id == "s-exec"`.
+  Proves the sibling action recovers its hold across the no-session-id window.
+
+### Protected-test review (Step 5)
+- `testInterruptedSessionTurnWithoutSessionIDKeepsCurrent` (`:746`) — LEFT
+  UNCHANGED. Distinct scenario: it exercises the function's top guard (nil /
+  empty `sessionID` → return `current`), which fires BEFORE the #140 recovery
+  branch. With no session id there is nothing to hold, so nil remains correct;
+  the #140 recovery only fires once the follow-up turn carries a non-empty id.
+- `testInterruptedDiscussSessionWithoutHoldDoesNotHold` (`:757`) — LEFT
+  UNCHANGED. Distinct scenario: a pure-`.discuss`-launched session
+  (`turn.mode == .discuss`), which the recovery branch explicitly excludes
+  (mirroring `nextHold`). A discussion-only session correctly still never holds.
+- Confirmed segment 1's `testDiscussAndApplyTurnsLeaveTheHold` update is correct
+  and consistent with the above reading (its `current: nil` / `.execute`-launch
+  case now expecting an `.execute` hold is the sibling of the recovered-hold rule;
+  its added pure-`.discuss` case matches the second protected test's logic).
+
+### Deviation — TaskRunnerTests.swift not modified
+- The plan's Impact Scope suggested adding an `.elaborate` mid-turn-interrupt
+  variant to `Tests/PlansTests/TaskRunnerTests.swift`. This was intentionally not
+  done: the interrupt→follow-up-discuss→complete round trip is driven directly and
+  deterministically at the pure hold-matrix level in `PlanAgentTests.swift` (both
+  timings + the `.execute` sibling) plus the `AgentDock` render test. That exercises
+  the exact bug (the nil-hold transition) and its user-visible symptom (the
+  conversation-buttons footer) without the orchestration flakiness a `TaskRunner`
+  end-to-end test would add. The plan explicitly allowed "add alongside", and the
+  chosen coverage satisfies every Verification criterion.
+
+### Full-suite verification (Step 6)
+- `swift test` full run: 1139 tests executed. Task-140-related tests (the three
+  `#140` hold tests, the `AgentDock` restore test, and the new `.execute` sibling
+  test) all PASS. Orchestrator independently re-ran all 7 task-140 tests → 0
+  failures, and independently reproduced the pre-existing
+  `testBlockedOrBackloggedGetNoChips` failure on the stashed baseline, confirming
+  the no-regression verdict below.
+- Pre-existing failures (9 assertion failures across 7 test cases), PROVEN
+  unrelated to task #140: `AgentDockTests/testBlockedOrBackloggedGetNoChips`, and
+  the `TaskRunnerTests` `PlanDetailView.can*` predicate family —
+  `testCanWorkGating`, `testCanElaborateGating`, `testCanReElaborateGating`,
+  `testCanExecutePendingGating`, `testCanExecuteReviewGating`,
+  `testCanReElaborateReviewGating`. Evidence: with the fix stashed on clean
+  baseline 7491df1 (`git stash` → `swift test` → `git stash pop`), the EXACT same
+  9 failures occur; the fix adds zero new failures. These are pure
+  `PlanDetailView` availability predicates (likely time/date-dependent) with no
+  relation to the `PlanAgent` hold machinery this task touches — out of scope for
+  #140, not fixed here.
 
 ## Notes
 _Additional context_
