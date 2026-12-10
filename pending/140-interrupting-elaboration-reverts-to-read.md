@@ -3,7 +3,9 @@
 **ID:** 140
 **Created:** 2026-12-09T00:00
 **Type:** bug
-**Status:** elaborated
+**Status:** in-progress
+**Branch:** fix/140-interrupting-elaboration-reverts-to-read
+**Worktree:** /Users/matt/Work/Open Source/plans-desktop/.worktrees/140-interrupting-elaboration-reverts-to-read
 
 ## What
 After interupting elaboration with a follow-up, it reverted to read-only. I should be able to get things back on track and complete elaboration

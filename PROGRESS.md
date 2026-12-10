@@ -3,13 +3,13 @@
 **Last updated:** 2026-12-09
 
 ## Active Work
-_None_
+- **#140** - Interrupting Elaboration With A Follow-Up Reverts To Read-Only (started 2026-12-10)
 
 ## Pending
 _None_
 
 ## Elaborated
-- **#140** - Interrupting Elaboration With A Follow-Up Reverts To Read-Only (elaborated 2026-12-09)
+_None_
 
 ## Review
 _None_
@@ -26,8 +26,8 @@ _None_
 
 ## Stats
 - Pending: 0
-- Elaborated: 1
-- In Progress: 0
+- Elaborated: 0
+- In Progress: 1
 - Review: 0
 - In Review: 0
 - Completed: 136
