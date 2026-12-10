@@ -239,6 +239,43 @@ final class AgentDockTests: XCTestCase {
                        [.continueRun(.review), .closeConversation])
     }
 
+    /// #140: after interrupting an elaborate turn with a follow-up delivered as
+    /// a discuss turn (the elaborate turn interrupted BEFORE its session id
+    /// arrived), the restored `.elaborate` hold makes the dock offer Continue +
+    /// Elaborate on an elaboratable status — NOT the read-only
+    /// `[.newConversation]` footer.
+    @MainActor
+    func testMidElaborateFollowUpRestoresContinueAndElaborate() {
+        let agent = PlanAgent()
+        // Elaborate action turn interrupted with no session id yet.
+        let action = TaskRun(taskID: "7", mode: .elaborate, session: true)
+        XCTAssertTrue(agent.beginRunSegment(action))
+        action.markRunningForTesting(projectPath: "/proj")
+        action.ingestForTesting(#"{"kind":"turn","state":"running"}"# + "\n"
+            + #"{"kind":"done","costUsd":0.1,"turns":1,"interrupted":true}"# + "\n"
+            + #"{"kind":"turn","state":"idle"}"# + "\n")
+        agent.endSessionTurn(action, projectRoot: "/proj")
+        agent.releaseSessionTurn(action)
+
+        // The follow-up discuss turn carries the session id and completes.
+        let discuss = TaskRun(taskID: "7", mode: .elaborate, session: true)
+        discuss.markRunningForTesting(projectPath: "/proj")
+        discuss.ingestForTesting(#"{"kind":"session","sessionId":"s-elab"}"# + "\n")
+        _ = agent.beginDiscussTurn(question: "focus on X", apply: false)
+        agent.thread.activeRun = discuss
+        agent.applyDiscussEvent(.reply(text: "noted", sessionID: "s-elab"))
+        agent.applyDiscussEvent(.done(costUsd: 0, turns: 1, stopReason: "end_turn"))
+        agent.endSessionDiscussTurn(discuss, projectRoot: "/proj", interrupted: false)
+
+        let result = buttons(hold: agent.hold, status: .elaborated, hasConversation: true)
+        XCTAssertTrue(result.contains(.continueRun(.elaborate)),
+                      "the dock must still offer Continue for the elaborate hold, not read-only")
+        XCTAssertTrue(result.contains(.elaborate),
+                      "an elaboratable status still offers the Elaborate chip")
+        XCTAssertNotEqual(result, [.newConversation],
+                          "a restored hold must not collapse to the read-only footer")
+    }
+
     /// Only the skill chips (and Continue) route to an action-bar modal; Stop,
     /// Close and New conversation act on the agent directly.
     @MainActor

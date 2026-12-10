@@ -776,8 +776,17 @@ final class PlanAgentTests: XCTestCase {
         for posture in [SessionPosture.discuss, .apply] {
             XCTAssertEqual(PlanAgent.holdAfterSessionTurn(
                 current: held, turn: turnEnd(posture: posture), projectRoot: "/proj"), held)
+            // #140: with nothing held, a clean follow-up turn of a session
+            // LAUNCHED as a resumable action (`turnEnd` defaults to `.execute`)
+            // establishes that action's mode hold, so an interrupted action
+            // whose id only arrived on the follow-up can still be resumed.
+            XCTAssertEqual(PlanAgent.holdAfterSessionTurn(
+                current: nil, turn: turnEnd(posture: posture), projectRoot: "/proj"),
+                PlanAgent.SessionHold(id: "s-held", cwd: "/proj", mode: .execute,
+                                      summary: "partial"))
+            // A session launched purely to discuss still never holds.
             XCTAssertNil(PlanAgent.holdAfterSessionTurn(
-                current: nil, turn: turnEnd(posture: posture), projectRoot: "/proj"))
+                current: nil, turn: turnEnd(.discuss, posture: posture), projectRoot: "/proj"))
         }
     }
 
@@ -940,5 +949,109 @@ final class PlanAgentTests: XCTestCase {
         agent.completeRunSegment(run, projectRoot: "/proj")
         XCTAssertNil(agent.hold)
         XCTAssertEqual(agent.state, .idle)
+    }
+
+    // MARK: - #140 mid-elaborate follow-up keeps the elaborate hold
+
+    /// Interrupting an elaborate action turn with a follow-up delivered as a
+    /// discuss turn — with the elaborate turn interrupted AFTER its session id
+    /// arrived — leaves the plan holding its `.elaborate` session so the dock
+    /// can still offer Continue / Elaborate.
+    func testMidElaborateFollowUpAfterSessionIDKeepsElaborateHold() {
+        let agent = PlanAgent()
+        // The elaborate action turn: session id lands, then it is interrupted
+        // (the user typed a follow-up while it worked).
+        let action = TaskRun(taskID: "7", mode: .elaborate, session: true)
+        XCTAssertTrue(agent.beginRunSegment(action))
+        action.markRunningForTesting(projectPath: "/proj")
+        action.ingestForTesting(#"{"kind":"turn","state":"running"}"# + "\n"
+            + #"{"kind":"session","sessionId":"s-elab"}"# + "\n"
+            + #"{"kind":"text","chunk":"half a plan"}"# + "\n"
+            + #"{"kind":"done","costUsd":0.1,"turns":2,"interrupted":true}"# + "\n"
+            + #"{"kind":"turn","state":"idle"}"# + "\n")
+        agent.endSessionTurn(action, projectRoot: "/proj")
+        agent.releaseSessionTurn(action)
+
+        // The follow-up is delivered as a clean discuss turn inside the SAME
+        // live session.
+        let discuss = TaskRun(taskID: "7", mode: .elaborate, session: true)
+        discuss.markRunningForTesting(projectPath: "/proj")
+        discuss.ingestForTesting(#"{"kind":"session","sessionId":"s-elab"}"# + "\n")
+        _ = agent.beginDiscussTurn(question: "actually, focus on X", apply: false)
+        agent.thread.activeRun = discuss
+        agent.applyDiscussEvent(.reply(text: "noted, refocusing", sessionID: "s-elab"))
+        agent.applyDiscussEvent(.done(costUsd: 0, turns: 1, stopReason: "end_turn"))
+        agent.endSessionDiscussTurn(discuss, projectRoot: "/proj", interrupted: false)
+
+        XCTAssertEqual(agent.state, .idle)
+        XCTAssertEqual(agent.hold?.mode, .elaborate,
+                       "the interrupted elaborate's mode hold must survive the follow-up turn")
+        XCTAssertEqual(agent.hold?.id, "s-elab")
+    }
+
+    /// Same sequence, but the elaborate action turn is interrupted BEFORE its
+    /// session id arrived (the no-session-id window). The follow-up discuss turn
+    /// then carries the session id, and the plan must still end up holding the
+    /// `.elaborate` session rather than stranded with no hold (#140 bug).
+    func testMidElaborateFollowUpBeforeSessionIDKeepsElaborateHold() {
+        let agent = PlanAgent()
+        // The elaborate action turn is interrupted before any session id landed.
+        let action = TaskRun(taskID: "7", mode: .elaborate, session: true)
+        XCTAssertTrue(agent.beginRunSegment(action))
+        action.markRunningForTesting(projectPath: "/proj")
+        action.ingestForTesting(#"{"kind":"turn","state":"running"}"# + "\n"
+            + #"{"kind":"done","costUsd":0.1,"turns":1,"interrupted":true}"# + "\n"
+            + #"{"kind":"turn","state":"idle"}"# + "\n")
+        agent.endSessionTurn(action, projectRoot: "/proj")
+        agent.releaseSessionTurn(action)
+
+        // The follow-up discuss turn reports the session id for the first time.
+        let discuss = TaskRun(taskID: "7", mode: .elaborate, session: true)
+        discuss.markRunningForTesting(projectPath: "/proj")
+        discuss.ingestForTesting(#"{"kind":"session","sessionId":"s-elab"}"# + "\n")
+        _ = agent.beginDiscussTurn(question: "actually, focus on X", apply: false)
+        agent.thread.activeRun = discuss
+        agent.applyDiscussEvent(.reply(text: "noted, refocusing", sessionID: "s-elab"))
+        agent.applyDiscussEvent(.done(costUsd: 0, turns: 1, stopReason: "end_turn"))
+        agent.endSessionDiscussTurn(discuss, projectRoot: "/proj", interrupted: false)
+
+        XCTAssertEqual(agent.state, .idle)
+        XCTAssertEqual(agent.hold?.mode, .elaborate,
+                       "the no-session-id-yet elaborate must still hold once the follow-up reports the id")
+        XCTAssertEqual(agent.hold?.id, "s-elab")
+    }
+
+    /// The same mid-turn-interrupt→discuss→complete sequence on a sibling
+    /// resumable action (`.execute`) recovers the `.execute` hold across the
+    /// no-session-id window, proving the #140 recovery rule is mode-agnostic
+    /// (it gates on `mode.usesTaskID`, which covers `execute`/`review`/`complete`
+    /// as well as `elaborate`). Without the fix the execute would strand with no
+    /// hold, dropping the dock's Continue / resume controls.
+    func testMidExecuteFollowUpBeforeSessionIDKeepsExecuteHold() {
+        let agent = PlanAgent()
+        // The execute action turn is interrupted before any session id landed.
+        let action = TaskRun(taskID: "7", mode: .execute, session: true)
+        XCTAssertTrue(agent.beginRunSegment(action))
+        action.markRunningForTesting(projectPath: "/proj")
+        action.ingestForTesting(#"{"kind":"turn","state":"running"}"# + "\n"
+            + #"{"kind":"done","costUsd":0.1,"turns":1,"interrupted":true}"# + "\n"
+            + #"{"kind":"turn","state":"idle"}"# + "\n")
+        agent.endSessionTurn(action, projectRoot: "/proj")
+        agent.releaseSessionTurn(action)
+
+        // The follow-up discuss turn reports the session id for the first time.
+        let discuss = TaskRun(taskID: "7", mode: .execute, session: true)
+        discuss.markRunningForTesting(projectPath: "/proj")
+        discuss.ingestForTesting(#"{"kind":"session","sessionId":"s-exec"}"# + "\n")
+        _ = agent.beginDiscussTurn(question: "actually, start with the migration", apply: false)
+        agent.thread.activeRun = discuss
+        agent.applyDiscussEvent(.reply(text: "noted, migration first", sessionID: "s-exec"))
+        agent.applyDiscussEvent(.done(costUsd: 0, turns: 1, stopReason: "end_turn"))
+        agent.endSessionDiscussTurn(discuss, projectRoot: "/proj", interrupted: false)
+
+        XCTAssertEqual(agent.state, .idle)
+        XCTAssertEqual(agent.hold?.mode, .execute,
+                       "the sibling execute action must recover its hold the same way elaborate does")
+        XCTAssertEqual(agent.hold?.id, "s-exec")
     }
 }

@@ -420,6 +420,17 @@ final class PlanAgent {
             return SessionHold(id: id, cwd: cwd, mode: turn.mode, summary: turn.summary)
         }
         if turn.posture == .action, !turn.failed, continuesHold { return nil }
+        // A clean follow-up (discuss/apply) turn of a session LAUNCHED as a
+        // resumable action, with nothing yet held, establishes that action's
+        // mode hold (#140). This recovers the case where the action turn was
+        // interrupted before its session id arrived (so `endSessionTurn` set no
+        // hold): the delivered follow-up carries the id, and the plan must still
+        // be able to Continue / resume the action rather than strand read-only.
+        // A session launched purely to discuss (`mode == .discuss`) still never
+        // holds, mirroring `nextHold`.
+        if current == nil, turn.mode != .discuss, turn.mode.usesTaskID, !turn.failed {
+            return SessionHold(id: id, cwd: cwd, mode: turn.mode, summary: turn.summary)
+        }
         return current
     }
 
