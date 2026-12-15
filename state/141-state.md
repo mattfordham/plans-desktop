@@ -21,7 +21,7 @@
 - `demo/make-demo.sh` edited and run in the MAIN working directory, not the worktree: `demo/` is gitignored and untracked, so it does not exist in the worktree and is never committed. README edit made in the worktree as normal. Only `README.md` appears in the branch diff. (Expected, not a scope error.)
 
 ## Observations
-- Step 3: ⏳ Deferred to review (branch: chore/141-update-github-readme-fresh-screenshots @ 7491df1) — manual GUI screenshot capture; no later steps depend on it.
+- Step 3: ✓ Captured during review (branch: chore/141-update-github-readme-fresh-screenshots @ 7491df1) (replayed at 840f15c) — manual GUI screenshot capture; no later steps depend on it.
 
 ## Test Status
 No Swift test covers a demo-script date bump or README prose change. Ran `bash -n demo/make-demo.sh` (OK) and re-ran the script (exit 0). Full `swift test` suite is the user's responsibility; not run.
