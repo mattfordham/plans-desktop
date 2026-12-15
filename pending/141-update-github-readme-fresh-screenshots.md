@@ -3,7 +3,9 @@
 **ID:** 141
 **Created:** 2026-12-14T21:21
 **Type:** chore
-**Status:** elaborated
+**Status:** in-progress
+**Branch:** chore/141-update-github-readme-fresh-screenshots
+**Worktree:** /Users/matt/Work/Open Source/plans-desktop/.worktrees/141-update-github-readme-fresh-screenshots
 
 ## What
 Update, github, read me with fresh screenshots. Things have changed.

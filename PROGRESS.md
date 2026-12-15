@@ -3,10 +3,10 @@
 **Last updated:** 2026-12-10
 
 ## Active Work
-_None_
+- **#141** - Update GitHub README with fresh screenshots (started 2026-12-14)
 
 ## Pending
-- **#141** - Update GitHub README with fresh screenshots
+_None_
 
 ## Elaborated
 _None_
@@ -25,9 +25,9 @@ _None_
 - **#135** - Surface Which Plan Is Blocking In Detail And Table Views (completed 2026-11-25)
 
 ## Stats
-- Pending: 1
+- Pending: 0
 - Elaborated: 0
-- In Progress: 0
+- In Progress: 1
 - Review: 1
 - In Review: 0
 - Completed: 136
