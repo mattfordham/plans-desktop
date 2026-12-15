@@ -219,6 +219,11 @@ struct BrowserWindow: View {
                     .foregroundStyle(store.showBacklog ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                     .help("Show or hide backlogged (deferred) plans")
                 }
+                // The claude.ai plan's weekly usage remaining, window-wide.
+                ToolbarItem {
+                    WeeklyUsageView()
+                        .padding(.horizontal, 6)
+                }
                 // #101: a window-wide indicator of what the app is actively
                 // RUNNING right now (captures, elaborations, executions, …) —
                 // live `TaskRunner` runs, NOT plans whose status merely reads

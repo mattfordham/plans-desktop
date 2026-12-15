@@ -35,6 +35,8 @@ struct MenuBarView: View {
 
             Divider()
 
+            WeeklyUsageView()
+
             Button("Link Project…") {
                 linkProjectWithUserPrompt(using: store)
             }

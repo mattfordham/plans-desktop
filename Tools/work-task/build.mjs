@@ -4,6 +4,7 @@
  * Output layout (everything `cp -R`'d into Plans.app/Contents/Resources/work-task):
  *   dist/
  *     run-task.js              <- esbuilt entrypoint (our glue only)
+ *     usage.js                 <- esbuilt weekly-usage probe (one JSON line)
  *     package.json             <- minimal ESM marker + dep pin
  *     node_modules/
  *       @anthropic-ai/claude-agent-sdk            <- the SDK (4.5M)
@@ -35,13 +36,13 @@ mkdirSync(distDir, { recursive: true });
 
 // 2. esbuild our glue. SDK stays external (see header).
 await build({
-  entryPoints: [join(here, "run-task.ts")],
+  entryPoints: [join(here, "run-task.ts"), join(here, "usage.ts")],
   bundle: true,
   platform: "node",
   format: "esm",
   target: "node18",
   external: ["@anthropic-ai/claude-agent-sdk"],
-  outfile: join(distDir, "run-task.js"),
+  outdir: distDir,
   banner: {
     js: "import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);",
   },

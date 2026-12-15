@@ -22,6 +22,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// each observe the run for their own task. Created here on the main actor.
     let taskRunner = TaskRunner()
 
+    /// The claude.ai plan's weekly usage, polled in the background and shown
+    /// in the browser toolbar and the menu bar panel.
+    let usageMonitor = UsageMonitor()
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         // Reconcile finished capture spinners against the freshly-parsed
@@ -50,10 +54,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // row in one atomic SwiftUI transition. Then sync that project's plans
         // (branch mode only) so the run's commits and any remote plans meet
         // without waiting out the sync interval.
-        taskRunner.onAnyRunFinished = { [weak store] projectPath in
+        taskRunner.onAnyRunFinished = { [weak store, weak usageMonitor] projectPath in
             store?.reload()
             store?.syncAfterRun(inProject: projectPath)
+            // A finished run just spent usage; refresh the weekly readout.
+            usageMonitor?.refresh()
         }
+        usageMonitor.start()
     }
 
     /// Guards quit when task spinners are still running (#044). AppKit calls this
@@ -119,6 +126,8 @@ struct PlansApp: App {
     /// instance is shared across every surface that can observe a run.
     private var taskRunner: TaskRunner { appDelegate.taskRunner }
 
+    private var usageMonitor: UsageMonitor { appDelegate.usageMonitor }
+
     var body: some Scene {
         // Surface A — menu bar "glance". The `content:label:` overload lets the
         // icon-space label (`MenuBarLabel`) render a live, colored count summary
@@ -126,6 +135,7 @@ struct PlansApp: App {
         MenuBarExtra {
             MenuBarView()
                 .environment(store)
+                .environment(usageMonitor)
         } label: {
             MenuBarLabel()
                 .environment(store)
@@ -144,6 +154,7 @@ struct PlansApp: App {
             BrowserWindow()
                 .environment(store)
                 .environment(taskRunner)
+                .environment(usageMonitor)
         }
         .defaultLaunchBehavior(.presented)
         // #095/#096: the three-column browser (sidebar / content / detail) opens
