@@ -3,9 +3,8 @@
 **ID:** 141
 **Created:** 2026-12-14T21:21
 **Type:** chore
-**Status:** in-progress
+**Status:** review
 **Branch:** chore/141-update-github-readme-fresh-screenshots
-**Worktree:** /Users/matt/Work/Open Source/plans-desktop/.worktrees/141-update-github-readme-fresh-screenshots
 
 ## What
 Update, github, read me with fresh screenshots. Things have changed.
@@ -41,8 +40,8 @@ step and, in worktree/yolo mode, deferred to review.
 - `demo/swap-registry.sh` — swaps the live registry to the demo one and back (reuse as-is)
 
 ## How
-- [ ] Step 1: Regenerate the demo dataset with `demo/make-demo.sh`; bump its hardcoded `CREATED` date to the current date so the sample data reads as fresh, and verify the five fictional projects + task files are written.
-- [ ] Step 2: Update the README prose: extend the "Browser window" bullet to mention color-coded project pills (and the per-project color picker) and the cross-project "Completed" smart view; confirm the two screenshot `alt` texts still accurately describe the shots. Keep edits minimal — the "two surfaces" / three-column / agent-dock framing stays.
+- [x] Step 1: Regenerate the demo dataset with `demo/make-demo.sh`; bump its hardcoded `CREATED` date to the current date so the sample data reads as fresh, and verify the five fictional projects + task files are written.
+- [x] Step 2: Update the README prose: extend the "Browser window" bullet to mention color-coded project pills (and the per-project color picker) and the cross-project "Completed" smart view; confirm the two screenshot `alt` texts still accurately describe the shots. Keep edits minimal — the "two surfaces" / three-column / agent-dock framing stays.
 - [ ] 👁 Step 3: Capture fresh screenshots against the current build (manual GUI step): run `demo/swap-registry.sh use`, `./build.sh`, capture the menu-bar glance and the browser window (reproduce the prior framing — All-projects/cross-project sidebar with a selected in-review plan's detail, action buttons, and agent dock — deliberately showing the new colored project pills), save over `docs/images/menubar-glance.png` and `docs/images/browser-window.png`, then **immediately** run `demo/swap-registry.sh restore`.
 
 ## Verification
@@ -74,10 +73,23 @@ step and, in worktree/yolo mode, deferred to review.
 - [low] `demo/make-demo.sh`'s hardcoded `CREATED` date is bumped to the current date. **Why:** keeps the sample data reading as current in the fresh screenshots; it is a harmless, deterministic change to fictional demo data.
 
 ### Discovered during execution
-_To be filled during execution_
+- [high] Edited and re-ran `demo/make-demo.sh` in the MAIN working directory (`/Users/matt/Work/Open Source/plans-desktop/demo/`), not inside the worktree. **Why:** `demo/` is gitignored (`.gitignore:6:demo/`) and untracked, so it does not exist in the worktree and is never committed; the single shared copy lives in the main working dir. The README edit was made in the worktree as normal (it is tracked). No real project names/paths/ids leaked — the regenerated dataset is the same fictional five projects, only the `CREATED` date changed.
+- [low] Left the browser-window screenshot `alt` text unchanged ("cross-project task list with a selected in-review plan's detail, action buttons, and agent dock"). **Why:** it still accurately describes the shot to be recaptured; the colored pills are an additive visual that does not invalidate the description, and the instruction said to keep it if still accurate.
 
 ## Changes
-_To be filled during execution_
+
+### Step 1 — Regenerate demo dataset (done)
+- `demo/make-demo.sh`: bumped the hardcoded `CREATED="2026-11-18T09:00"` → `CREATED="2026-12-14T09:00"` so the fictional sample data reads as current in the fresh screenshots.
+- Re-ran `demo/make-demo.sh`: wrote 14 tasks across the 5 fictional projects (Acme Web, Nimbus Api, Lighthouse Docs, Orchard, Pebble Cli), all dated 2026-12-14. `bash -n` syntax check passed; script exited 0.
+- NOTE: `demo/` is gitignored (`.gitignore` entry `demo/`), so this edit lives in the shared main working copy and does **not** appear in the branch diff. The regenerated dataset is what the manual capture step (Step 3) will screenshot.
+
+### Step 2 — README prose touch-up (done, tracked on branch)
+- `README.md`: extended the "Browser window" bullet in the "Two surfaces" section to mention the cross-project **Completed** status view, the stable color-coded project pills, and the per-project color picker. Three-column / agent-dock framing kept intact.
+- Both screenshot `alt` texts reviewed and left unchanged — still accurate (the colored pills are additive and don't invalidate the browser-window description).
+- This is the only change in the branch's git diff (`M README.md`).
+
+### Step 3 — Fresh screenshot capture (DEFERRED to review)
+- Inherently manual macOS GUI step (no headless capture tooling in the repo); deferred to review per worktree/yolo rules. The demo dataset is regenerated and ready; a human runs `demo/swap-registry.sh use`, `./build.sh`, captures both PNGs showing the new colored pills, saves over `docs/images/*.png`, then runs `demo/swap-registry.sh restore`.
 
 ## Notes
 Screenshot capture (Step 3) is an inherently manual macOS GUI step — launching the
