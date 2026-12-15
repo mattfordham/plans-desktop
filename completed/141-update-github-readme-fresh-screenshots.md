@@ -3,7 +3,8 @@
 **ID:** 141
 **Created:** 2026-12-14T21:21
 **Type:** chore
-**Status:** in-review
+**Status:** completed
+**Completed:** 2026-12-15T11:05
 **Branch:** chore/141-update-github-readme-fresh-screenshots
 
 ## What
@@ -42,7 +43,7 @@ step and, in worktree/yolo mode, deferred to review.
 ## How
 - [x] Step 1: Regenerate the demo dataset with `demo/make-demo.sh`; bump its hardcoded `CREATED` date to the current date so the sample data reads as fresh, and verify the five fictional projects + task files are written.
 - [x] Step 2: Update the README prose: extend the "Browser window" bullet to mention color-coded project pills (and the per-project color picker) and the cross-project "Completed" smart view; confirm the two screenshot `alt` texts still accurately describe the shots. Keep edits minimal — the "two surfaces" / three-column / agent-dock framing stays.
-- [ ] 👁 Step 3: Capture fresh screenshots against the current build (manual GUI step): run `demo/swap-registry.sh use`, `./build.sh`, capture the menu-bar glance and the browser window (reproduce the prior framing — All-projects/cross-project sidebar with a selected in-review plan's detail, action buttons, and agent dock — deliberately showing the new colored project pills), save over `docs/images/menubar-glance.png` and `docs/images/browser-window.png`, then **immediately** run `demo/swap-registry.sh restore`.
+- [x] 👁 Step 3: Capture fresh screenshots against the current build (manual GUI step): run `demo/swap-registry.sh use`, `./build.sh`, capture the menu-bar glance and the browser window (reproduce the prior framing — All-projects/cross-project sidebar with a selected in-review plan's detail, action buttons, and agent dock — deliberately showing the new colored project pills), save over `docs/images/menubar-glance.png` and `docs/images/browser-window.png`, then **immediately** run `demo/swap-registry.sh restore`.
 
 ## Verification
 - `demo/make-demo.sh` runs cleanly and writes the five fictional projects with tasks across every status; no real project names or paths leak into the demo data.
