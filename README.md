@@ -27,9 +27,9 @@
   per-project color picker — so you can tell them apart at a glance across the
   sidebar and cross-project lists.
 
-<img src="docs/images/menubar-glance.png" width="280" alt="Plans menu-bar glance — per-project task counts by status in the macOS menu bar">
+<img src="docs/images/menubar-glance-2026-12.png" width="280" alt="Plans menu-bar glance — per-project task counts by status in the macOS menu bar">
 
-![Plans browser window — cross-project task list with a selected in-review plan's detail, action buttons, and agent dock](docs/images/browser-window.png)
+![Plans browser window — cross-project task list with a selected in-review plan's detail, action buttons, and agent dock](docs/images/browser-window-2026-12.png)
 
 ## Requirements
 
