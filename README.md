@@ -21,10 +21,9 @@
 - **Menu bar glance** — a menu bar item showing, per project, a compact
   breakdown of task counts by status. The 20,000-foot view of what's hot right
   now, everywhere, without opening a window.
-- **Browser window** — a cross-project task browser: pick a status view (including
-  a cross-project **Completed** view) or a project in the sidebar, then select a
-  plan to see its body, checklist, and an agent dock for running and discussing it,
-  all in the same window. Projects carry stable, color-coded pills — with a
+- **Browser window** — a cross-project task browser: pick a status view or a
+  project in the sidebar, then select a plan to see its body, checklist, and an
+  agent dock for running and discussing it, all in the same window. Projects carry stable, color-coded pills — with a
   per-project color picker — so you can tell them apart at a glance across the
   sidebar and cross-project lists.
 
