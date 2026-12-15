@@ -3,7 +3,8 @@
 **ID:** 140
 **Created:** 2026-12-09T00:00
 **Type:** bug
-**Status:** in-review
+**Status:** completed
+**Completed:** 2026-12-15T00:00
 **Branch:** fix/140-interrupting-elaboration-reverts-to-read
 
 ## What
