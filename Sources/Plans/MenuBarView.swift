@@ -35,8 +35,6 @@ struct MenuBarView: View {
 
             Divider()
 
-            WeeklyUsageView()
-
             Button("Link Project…") {
                 linkProjectWithUserPrompt(using: store)
             }
@@ -50,6 +48,8 @@ struct MenuBarView: View {
                 NSApp.activate(ignoringOtherApps: true)
             }
             .buttonStyle(.plain)
+
+            WeeklyUsageView()
 
             Button("Quit") {
                 // Route through `NSApp.terminate`, so the delegate's

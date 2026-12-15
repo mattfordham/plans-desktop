@@ -177,12 +177,14 @@ struct WeeklyUsageView: View {
 
     var body: some View {
         if let usage = monitor.weekly {
-            HStack(spacing: 6) {
+            // The text takes its font from the caller (the menu panel's own
+            // size, the toolbar's caption); the gauge stays small regardless.
+            HStack(spacing: 7) {
                 Gauge(value: usage.remainingFraction) { EmptyView() }
                     .gaugeStyle(.accessoryCircularCapacity)
                     .tint(usage.severity.color)
-                    .scaleEffect(0.4)
-                    .frame(width: 20, height: 20)
+                    .scaleEffect(0.26)
+                    .frame(width: 13, height: 13)
                 Text(usage.remainingLabel)
                     .monospacedDigit()
                 if let reset = usage.resetLabel() {
@@ -190,7 +192,6 @@ struct WeeklyUsageView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .font(.callout)
             .fixedSize()
             .help(helpText(usage))
             .accessibilityElement(children: .combine)

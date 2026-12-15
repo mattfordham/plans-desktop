@@ -108,6 +108,17 @@ struct BrowserWindow: View {
         } detail: {
             detailColumn
                 .navigationSplitViewColumnWidth(min: Self.detailMinWidth, ideal: Self.detailIdealWidth)
+                // The claude.ai plan's weekly usage remaining. On the detail
+                // column so it sits at the far right of the window's header,
+                // after the root and stack-only toolbar items.
+                .toolbar {
+                    ToolbarItem { Spacer() }
+                    ToolbarItem {
+                        WeeklyUsageView()
+                            .font(.caption)
+                            .padding(.horizontal, 4)
+                    }
+                }
         }
             // Three columns need more width than the two-column layout did; the
             // window's `defaultSize` (PlansApp, `defaultWindowWidth`) opens with
@@ -218,11 +229,6 @@ struct BrowserWindow: View {
                     }
                     .foregroundStyle(store.showBacklog ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                     .help("Show or hide backlogged (deferred) plans")
-                }
-                // The claude.ai plan's weekly usage remaining, window-wide.
-                ToolbarItem {
-                    WeeklyUsageView()
-                        .padding(.horizontal, 6)
                 }
                 // #101: a window-wide indicator of what the app is actively
                 // RUNNING right now (captures, elaborations, executions, …) —
