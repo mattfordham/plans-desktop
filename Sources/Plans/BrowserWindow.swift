@@ -57,6 +57,29 @@ struct BrowserWindow: View {
         sidebarIdealWidth + contentColumnIdealWidth + detailIdealWidth + 10
     static let defaultWindowHeight: CGFloat = 800
 
+    // MARK: - Toolbar edge inset (#142)
+
+    /// A small horizontal inset applied to the leading-most and trailing-most
+    /// toolbar items so they clear the window's edges.
+    ///
+    /// macOS 26 (Tahoe) tightened the system default toolbar edge spacing, so
+    /// the first (New Plan) and last (weekly-usage pill) items began hugging the
+    /// window edges. This adds back a little breathing room on macOS 26+ while
+    /// leaving macOS 15 rendering byte-for-byte unchanged (the inset is `0`
+    /// there, so no `.padding` has any effect).
+    ///
+    /// It is a static constant, NOT a measured value: there is no
+    /// `GeometryReader` and no reading of the window/column size during layout.
+    /// Measured-size feedback in the toolbar/split view caused layout-loop hangs
+    /// (#096), so the inset stays purely declarative.
+    static var toolbarEdgeInset: CGFloat {
+        if #available(macOS 26, *) {
+            return 8
+        } else {
+            return 0
+        }
+    }
+
     /// #031: the in-flight request to open the shared "New Plan" modal,
     /// pre-selected to a project. `nil` keeps the sheet closed; setting it (from
     /// the global toolbar button or a card's "+" glyph) presents the sheet.
@@ -117,6 +140,10 @@ struct BrowserWindow: View {
                         WeeklyUsageView()
                             .font(.caption)
                             .padding(.horizontal, 4)
+                            // #142: clear the window's trailing edge on macOS 26,
+                            // which tightened the default toolbar edge spacing.
+                            // 0pt on macOS 15, so the base 4pt padding is unchanged.
+                            .padding(.trailing, Self.toolbarEdgeInset)
                     }
                 }
         }
@@ -198,6 +225,9 @@ struct BrowserWindow: View {
                     }
                     .help("Capture a new plan")
                     .disabled(store.projects.isEmpty)
+                    // #142: clear the window's leading edge on macOS 26, which
+                    // tightened the default toolbar edge spacing. 0pt on macOS 15.
+                    .padding(.leading, Self.toolbarEdgeInset)
                 }
                 ToolbarItem {
                     Button {
