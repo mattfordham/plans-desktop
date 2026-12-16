@@ -1147,23 +1147,18 @@ final class BrowserWindowTests: XCTestCase {
         XCTAssertLessThanOrEqual(BrowserWindow.contentColumnIdealWidth, 600)
     }
 
-    // MARK: - Toolbar edge inset (#142)
+    // MARK: - Weekly-usage pill padding (#142)
 
-    /// The toolbar edge inset is OS-dependent at runtime: macOS 26 (Tahoe)
-    /// tightened the default toolbar spacing, so we add 8pt of breathing room on
-    /// macOS 26+ and leave macOS 15 unchanged (0pt). The inset is never negative,
-    /// and it equals the constant expected for the OS this suite runs on — the
-    /// test uses the SAME `#available` check so it stays correct on either macOS.
-    func testToolbarEdgeInsetMatchesOSDefault() {
-        XCTAssertGreaterThanOrEqual(BrowserWindow.toolbarEdgeInset, 0)
-
+    /// The weekly-usage pill gets extra side padding on macOS 26+, where toolbar
+    /// items render inside glass capsules; older macOS keeps the original 4pt.
+    func testUsagePillHorizontalPaddingMatchesOS() {
         let expected: CGFloat
         if #available(macOS 26, *) {
-            expected = 8
+            expected = 12
         } else {
-            expected = 0
+            expected = 4
         }
-        XCTAssertEqual(BrowserWindow.toolbarEdgeInset, expected)
+        XCTAssertEqual(BrowserWindow.usagePillHorizontalPadding, expected)
     }
 
     // MARK: - applyManualOrder (manual override ordering)
