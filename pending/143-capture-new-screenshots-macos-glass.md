@@ -3,7 +3,9 @@
 **ID:** 143
 **Created:** 2026-12-16T15:31
 **Type:** chore
-**Status:** elaborated
+**Status:** in-progress
+**Branch:** chore/143-capture-new-screenshots-macos-glass
+**Worktree:** /Users/matt/Work/Open Source/plans-desktop/.worktrees/143-capture-new-screenshots-macos-glass
 
 ## What
 Capture new screenshots (MacOS was updated with new glass UI) and update in README for both desktop app and plans-cc

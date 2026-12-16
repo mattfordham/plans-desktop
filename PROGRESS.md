@@ -3,10 +3,10 @@
 **Last updated:** 2026-12-16
 
 ## Active Work
-_None_
+- **#143** - Capture new screenshots (macOS updated with new glass UI) and update in README for both desktop app and plans-cc (started 2026-12-16)
 
 ## Pending
-- **#143** - Capture new screenshots (macOS updated with new glass UI) and update in README for both desktop app and plans-cc
+_None_
 
 ## Elaborated
 _None_
@@ -25,9 +25,9 @@ _None_
 - **#137** - Links in agent output/questions/etc should be clickable (completed 2026-12-07)
 
 ## Stats
-- Pending: 1
+- Pending: 0
 - Elaborated: 0
-- In Progress: 0
+- In Progress: 1
 - Review: 0
 - In Review: 0
 - Completed: 139
