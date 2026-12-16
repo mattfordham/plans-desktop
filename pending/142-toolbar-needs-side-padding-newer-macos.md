@@ -3,7 +3,9 @@
 **ID:** 142
 **Created:** 2026-12-16T15:10
 **Type:** bug
-**Status:** elaborated
+**Status:** in-progress
+**Branch:** fix/142-toolbar-needs-side-padding-newer-macos
+**Worktree:** /Users/matt/Work/Open Source/plans-desktop/.worktrees/142-toolbar-needs-side-padding-newer-macos
 
 ## What
 On newer versions of macOS. This UI needs padding on the sides.

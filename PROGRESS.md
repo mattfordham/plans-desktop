@@ -3,10 +3,10 @@
 **Last updated:** 2026-12-15
 
 ## Active Work
-_None_
+- **#142** - Toolbar needs side padding on newer macOS (started 2026-12-16)
 
 ## Pending
-- **#142** - Toolbar needs side padding on newer macOS (captured 2026-12-16)
+_None_
 
 ## Elaborated
 _None_
@@ -25,9 +25,9 @@ _None_
 - **#138** - Color code projects with colored pills (completed 2026-12-07)
 
 ## Stats
-- Pending: 1
+- Pending: 0
 - Elaborated: 0
-- In Progress: 0
+- In Progress: 1
 - Review: 0
 - In Review: 0
 - Completed: 138
