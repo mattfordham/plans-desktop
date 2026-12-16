@@ -1,6 +1,6 @@
 # Current Progress
 
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-16
 
 ## Active Work
 _None_
@@ -12,23 +12,22 @@ _None_
 _None_
 
 ## Review
-- **#142** - Toolbar needs side padding on newer macOS (ready for review 2026-12-16)
 - **#140** - Interrupting Elaboration With A Follow-Up Reverts To Read-Only (ready for review 2026-12-10)
 
 ## In Review
 _None_
 
 ## Recently Completed
+- **#142** - Toolbar needs side padding on newer macOS (completed 2026-12-16)
 - **#140** - Interrupting Elaboration With A Follow-Up Reverts To Read-Only (completed 2026-12-15)
 - **#141** - Update GitHub README with fresh screenshots (completed 2026-12-15)
 - **#139** - Fold verbose agent output behind collapsible pills in the dock transcript (completed 2026-12-09)
 - **#137** - Links in agent output/questions/etc should be clickable (completed 2026-12-07)
-- **#138** - Color code projects with colored pills (completed 2026-12-07)
 
 ## Stats
 - Pending: 0
 - Elaborated: 0
 - In Progress: 0
-- Review: 1
+- Review: 0
 - In Review: 0
-- Completed: 138
+- Completed: 139

@@ -3,7 +3,8 @@
 **ID:** 142
 **Created:** 2026-12-16T15:10
 **Type:** bug
-**Status:** in-review
+**Status:** completed
+**Completed:** 2026-12-16T15:29
 **Branch:** fix/142-toolbar-needs-side-padding-newer-macos
 
 ## What
@@ -73,7 +74,7 @@ macOS 15, so a version-gated edge inset (not just a bigger pill padding) is the
 right fix.
 
 ## How
-- [ ] 👁 Step 1: Confirm the symptom on macOS 26 — run the browser window and
+- [x] 👁 Step 1: Confirm the symptom on macOS 26 — run the browser window and
   observe the leading archive/New-Plan glyph and the trailing "65% left · Resets
   Fri" pill hugging the window edges, then confirm macOS 15 renders a comfortable
   margin (confirms the Diagnosis before the fix). Observation needed before the
