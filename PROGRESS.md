@@ -6,7 +6,7 @@
 _None_
 
 ## Pending
-_None_
+- **#143** - Capture new screenshots (macOS updated with new glass UI) and update in README for both desktop app and plans-cc
 
 ## Elaborated
 _None_
@@ -25,7 +25,7 @@ _None_
 - **#137** - Links in agent output/questions/etc should be clickable (completed 2026-12-07)
 
 ## Stats
-- Pending: 0
+- Pending: 1
 - Elaborated: 0
 - In Progress: 0
 - Review: 0
