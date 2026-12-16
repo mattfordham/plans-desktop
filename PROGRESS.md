@@ -3,7 +3,7 @@
 **Last updated:** 2026-12-16
 
 ## Active Work
-- **#143** - Capture new screenshots (macOS updated with new glass UI) and update in README for both desktop app and plans-cc (started 2026-12-16)
+_None_
 
 ## Pending
 _None_

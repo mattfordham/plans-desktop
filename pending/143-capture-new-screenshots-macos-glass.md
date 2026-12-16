@@ -3,9 +3,8 @@
 **ID:** 143
 **Created:** 2026-12-16T15:31
 **Type:** chore
-**Status:** in-progress
+**Status:** review
 **Branch:** chore/143-capture-new-screenshots-macos-glass
-**Worktree:** /Users/matt/Work/Open Source/plans-desktop/.worktrees/143-capture-new-screenshots-macos-glass
 
 ## What
 Capture new screenshots (MacOS was updated with new glass UI) and update in README for both desktop app and plans-cc
@@ -28,9 +27,9 @@ Reuse the existing `demo/` tooling (unchanged): regenerate the deterministic fic
 - `~/Work/Open Source/plans/docs/images/desktop-menubar-2026-12.png`, `desktop-browser-2026-12.png` — the plans-cc copies the recaptured PNGs must be copied into
 
 ## How
-- [ ] Step 1: In the plans-desktop MAIN checkout (not the worktree — `demo/` is gitignored), bump `demo/make-demo.sh`'s hardcoded `CREATED` date to the current date and re-run `demo/make-demo.sh`; verify the five fictional projects and their task files are written with no real project names/paths leaking.
-- [ ] Step 2: Make a light prose touch-up to this repo's `README.md` "Two surfaces" section only if the new macOS appearance warrants a mention (e.g. note screenshots reflect current macOS); keep the two-surfaces / three-column / agent-dock framing intact and confirm both screenshot `alt` texts still accurately describe the shots (they describe content, not chrome, so no change is expected).
-- [ ] Step 3: Make the matching light prose touch-up in the plans-cc repo `README.md` ("Desktop app (macOS)" section, lines ~340–355) and confirm its two desktop-app `alt` texts still match; leave `dashboard.png` and its prose untouched (TUI shot, unaffected by the OS glass look).
+- [x] Step 1: In the plans-desktop MAIN checkout (not the worktree — `demo/` is gitignored), bump `demo/make-demo.sh`'s hardcoded `CREATED` date to the current date and re-run `demo/make-demo.sh`; verify the five fictional projects and their task files are written with no real project names/paths leaking.
+- [x] Step 2: Make a light prose touch-up to this repo's `README.md` "Two surfaces" section only if the new macOS appearance warrants a mention (e.g. note screenshots reflect current macOS); keep the two-surfaces / three-column / agent-dock framing intact and confirm both screenshot `alt` texts still accurately describe the shots (they describe content, not chrome, so no change is expected).
+- [x] Step 3: Make the matching light prose touch-up in the plans-cc repo `README.md` ("Desktop app (macOS)" section, lines ~340–355) and confirm its two desktop-app `alt` texts still match; leave `dashboard.png` and its prose untouched (TUI shot, unaffected by the OS glass look).
 - [ ] 👁 Step 4: Capture fresh screenshots against the current (new-glass) build — inherently manual macOS GUI step. Run `demo/swap-registry.sh use`, `./build.sh`, capture the menu-bar glance and the browser window reproducing the established framing (cross-project sidebar, a selected in-review plan's detail + action buttons + agent dock, colored project pills), save over `docs/images/menubar-glance-2026-12.png` and `docs/images/browser-window-2026-12.png`, then **immediately** run `demo/swap-registry.sh restore`.
 - [ ] 👁 Step 5: Copy the two recaptured PNGs into the plans-cc repo so the shared shots stay in sync: `menubar-glance-2026-12.png` → `~/Work/Open Source/plans/docs/images/desktop-menubar-2026-12.png` and `browser-window-2026-12.png` → `~/Work/Open Source/plans/docs/images/desktop-browser-2026-12.png`; verify each copied pair is byte-identical (`md5`).
 
@@ -69,10 +68,29 @@ Reuse the existing `demo/` tooling (unchanged): regenerate the deterministic fic
 - [low] This task is owned by plans-desktop (where it was captured) and spans both repos as one unit, with the plans-cc-repo edits (prose + image copies) applied in the sibling repo's main checkout. **Why:** the two repos are siblings, not parent/child, so plans-cc's multi-repo worktree model cannot span them; keeping it one task with cross-repo work done at capture/review time mirrors how #141 handled the gitignored `demo/` (edits in the main working dir).
 
 ### Discovered during execution
-_To be filled during execution_
+- [high] Edited + re-ran `demo/make-demo.sh` in the MAIN checkout (`/Users/matt/Work/Open Source/plans-desktop/demo/`), not the worktree, bumping `CREATED` from `2026-12-14T09:00` to `2026-12-16T09:00`. **Why:** `demo/` is gitignored and absent from the worktree; the single shared copy lives in the main checkout. Re-run wrote the same fictional five projects (Acme Web, Nimbus Api, Lighthouse Docs, Orchard, Pebble Cli), 14 tasks, all dated 2026-12-16; no real project names/paths/registry touched.
+- [low] Added one line ("The screenshots below reflect the current macOS appearance.") above the screenshots in both READMEs rather than rewriting the prose. **Why:** the macOS change is a glass appearance, not a feature change; the two-surfaces / three-column / agent-dock framing is still accurate and the alt texts describe content, not chrome. A minimal note orients the reader without over-editing.
+- [low] Left all four screenshot `alt` texts (two per README) unchanged. **Why:** they describe content (per-project task counts, cross-project list, in-review plan detail + action buttons + agent dock) which is unaffected by the OS glass appearance, so they remain accurate.
 
 ## Changes
-_To be filled during execution_
+
+### Step 1 — Regenerate demo dataset (done, main checkout)
+- `demo/make-demo.sh`: bumped hardcoded `CREATED="2026-12-14T09:00"` → `CREATED="2026-12-16T09:00"` so the fictional sample data reads as current in the fresh screenshots.
+- `bash -n` syntax check passed; re-ran `make-demo.sh` → wrote 14 tasks across the 5 fictional projects (Acme Web, Nimbus Api, Lighthouse Docs, Orchard, Pebble Cli), all dated 2026-12-16; script exited 0.
+- NOTE: `demo/` is gitignored (`.gitignore:6`), so this edit lives in the shared MAIN working copy and does NOT appear in the branch diff. The script only writes `demo/projects/`; it never touches the real `~/.claude/plans-cc/projects.json` registry.
+
+### Step 2 — plans-desktop README prose touch-up (done, tracked on branch)
+- `README.md`: added one orienting line in the "Two surfaces" section, between the "Browser window" bullet and the first screenshot — `The screenshots below reflect the current macOS appearance.` Two-surfaces / three-column / agent-dock framing left intact.
+- Both screenshot `alt` texts reviewed and left unchanged — they describe content (per-project counts; cross-project list + in-review plan detail + action buttons + agent dock), not macOS chrome, so still accurate.
+- This is the only change in the branch's git diff (`M README.md`).
+
+### Step 3 — plans-cc README prose touch-up (done, sibling repo, NOT committed)
+- `~/Work/Open Source/plans/README.md`: added the matching line `The screenshots below reflect the current macOS appearance.` in the "Desktop app (macOS)" section (before the two desktop-app shots).
+- Both desktop-app `alt` texts left unchanged — still accurate. `dashboard.png` (TUI shot) and its prose left completely untouched.
+- Edited in place in the sibling repo's main checkout (the two repos are siblings, not parent/child, so this is outside the task branch's worktree). Left UNCOMMITTED for the human reviewer to commit in that repo.
+
+### Steps 4–5 — Fresh screenshot capture + cross-repo copy (DEFERRED to review)
+- Inherently manual macOS GUI steps (no headless capture tooling in either repo); deferred to review per worktree/yolo rules. The demo dataset is regenerated and ready. A human runs `demo/swap-registry.sh use`, `./build.sh`, captures both PNGs against the new-glass build, saves over `docs/images/menubar-glance-2026-12.png` and `docs/images/browser-window-2026-12.png`, runs `demo/swap-registry.sh restore`, then copies the two PNGs into the plans-cc repo (`desktop-menubar-2026-12.png`, `desktop-browser-2026-12.png`) and verifies byte-identity with `md5`.
 
 ## Notes
 Capture (Steps 4–5) is an inherently manual macOS GUI step — launching the app against the demo registry and capturing the NSStatusItem panel + SwiftUI window, then copying the PNGs into the sibling plans-cc repo. An automated/headless executor can do Steps 1–3 (regenerate data, update prose in both READMEs) but the actual PNG capture + cross-repo copy must be done by a human; in worktree/yolo mode they are deferred to review. Always run `demo/swap-registry.sh restore` immediately after capturing to put the real plans-cc registry back (the script verifies byte-identity). The plans-cc repo lives at `~/Work/Open Source/plans` (sibling of this repo).
