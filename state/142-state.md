@@ -24,7 +24,9 @@
 _None yet_
 
 ## Observations
-- Step 1: ⏳ Deferred to review (branch: fix/142-toolbar-needs-side-padding-newer-macos @ 5fff107e4f4660ac34e45f25e886d4959ea1c3d7) (⚠ later steps depend on this — agent proceeded with plan assumptions: macOS 26 tightened default toolbar edge inset, high-confidence Diagnosis candidate 1)
+- Step 1: ✗ User: the issue is the padding INSIDE the usage pill (gauge and text sit tight against the capsule sides), not the window edges (branch: fix/142-toolbar-needs-side-padding-newer-macos @ 5fff107e4f4660ac34e45f25e886d4959ea1c3d7) (⚠ later steps depend on this — agent proceeded with plan assumptions: macOS 26 tightened default toolbar edge inset, high-confidence Diagnosis candidate 1) (replayed at 544387547c7a105191dac7710f976ff8f5ab6e25)
+
+- Step 1 fix (attempt 1): e6b078a, even padding inside the pill; awaiting user re-check
 
 ## Test Status
 `swift build` succeeds. `swift test --filter BrowserWindowTests` → 161 tests, 0 failures. New `testToolbarEdgeInsetMatchesOSDefault` passes. Full suite NOT run (targeted-only rule).

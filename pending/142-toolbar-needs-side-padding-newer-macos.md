@@ -3,7 +3,7 @@
 **ID:** 142
 **Created:** 2026-12-16T15:10
 **Type:** bug
-**Status:** review
+**Status:** in-review
 **Branch:** fix/142-toolbar-needs-side-padding-newer-macos
 
 ## What
@@ -96,11 +96,11 @@ right fix.
   helper test pass.
 
 ## Verification
-- On macOS 26, the leading toolbar glyph and the trailing usage pill have a
-  comfortable margin from the window edges (no longer flush/clipped).
-- On macOS 15, toolbar spacing is unchanged (the inset helper returns `0`).
+- On macOS 26+, the usage pill's gauge and text have even, comfortable padding
+  from both sides of the capsule.
+- The New Plan / Link Project / Backlog capsule looks the same as on main.
+- On macOS 15, the pill keeps its original 4pt padding.
 - `swift build` succeeds and `swift test --filter BrowserWindowTests` passes.
-- No window-size measurement is introduced (no layout-loop regression).
 
 ## Impact Scope
 _Fewer than 3 files modified (BrowserWindow.swift + its test); Impact Scope omitted._
@@ -150,34 +150,20 @@ _Fewer than 3 files modified (BrowserWindow.swift + its test); Impact Scope omit
 
 ## Changes
 
-- `Sources/Plans/BrowserWindow.swift`:
-  - Added a pure, measurement-free static helper `toolbarEdgeInset: CGFloat` —
-    returns `8` on macOS 26+ (`if #available(macOS 26, *)`) and `0` on older
-    macOS, with a comment explaining the macOS 26 default-inset regression and
-    the #096 no-measurement constraint.
-  - Applied `.padding(.leading, Self.toolbarEdgeInset)` to the leading root
-    toolbar item (the "New Plan" button) so it clears the window's left edge on
-    macOS 26.
-  - Added `.padding(.trailing, Self.toolbarEdgeInset)` to the trailing
-    `WeeklyUsageView` usage pill (after the existing `.padding(.horizontal, 4)`,
-    which is preserved) so it clears the window's right edge on macOS 26.
-  - On macOS 15 the helper returns `0`, so toolbar spacing is byte-for-byte
-    unchanged (no `.padding` has any effect).
-- `Tests/PlansTests/BrowserWindowTests.swift`:
-  - Added `testToolbarEdgeInsetMatchesOSDefault`, asserting the inset is
-    non-negative and equals the OS-matched expected constant (8 on macOS 26+,
-    0 otherwise) via the same `#available` check.
+**Corrected in review:** the original Diagnosis (window-edge inset) was wrong. The
+reported problem is the padding *inside* the weekly-usage pill: macOS 26+ draws
+toolbar items in rounded glass capsules, and 4pt left the content tight against
+the capsule's sides. The first commit's edge insets were replaced.
+
+- `Sources/Plans/BrowserWindow.swift`: added the constant
+  `usagePillHorizontalPadding` (12 on macOS 26+, 4 on older macOS) and used it as
+  the pill's only horizontal padding. The New Plan button is unchanged from main.
+- `Tests/PlansTests/BrowserWindowTests.swift`: added
+  `testUsagePillHorizontalPaddingMatchesOS`.
 
 **Verification run:** `swift build` succeeds; `swift test --filter
-BrowserWindowTests` → 161 tests, 0 failures (new test passes). Full suite not
-run (targeted-only rule). No `GeometryReader`/window-size measurement
-introduced — no layout-loop (#096) regression.
-
-**Deferred observation (Step 1):** the visual confirmation of the symptom on
-macOS 26 vs macOS 15 was deferred to review (yolo mode). The fix rests on the
-high-confidence Diagnosis (macOS 26 tightened the default toolbar edge inset);
-a reviewer should visually confirm the leading glyph and trailing pill now have
-a comfortable margin on macOS 26 and that macOS 15 is unchanged.
+BrowserWindowTests` passes (161 tests, 0 failures). A capture of the rebuilt app on
+macOS 27 shows even padding on both sides of the pill. Older macOS not checked.
 
 ## Notes
 _Additional context_
