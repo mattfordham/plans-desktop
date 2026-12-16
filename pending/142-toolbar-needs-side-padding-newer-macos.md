@@ -3,9 +3,8 @@
 **ID:** 142
 **Created:** 2026-12-16T15:10
 **Type:** bug
-**Status:** in-progress
+**Status:** review
 **Branch:** fix/142-toolbar-needs-side-padding-newer-macos
-**Worktree:** /Users/matt/Work/Open Source/plans-desktop/.worktrees/142-toolbar-needs-side-padding-newer-macos
 
 ## What
 On newer versions of macOS. This UI needs padding on the sides.
@@ -79,20 +78,20 @@ right fix.
   Fri" pill hugging the window edges, then confirm macOS 15 renders a comfortable
   margin (confirms the Diagnosis before the fix). Observation needed before the
   fix amount is finalized.
-- [ ] Step 2: Add a pure, measurement-free helper to `BrowserWindow` (e.g.
+- [x] Step 2: Add a pure, measurement-free helper to `BrowserWindow` (e.g.
   `static var toolbarEdgeInset: CGFloat`) that returns a small positive inset
   (≈8pt) on macOS 26+ via `if #available(macOS 26, *)` and `0` otherwise — no
   `GeometryReader`/window-size measurement (respects the #096 layout-loop rule).
-- [ ] Step 3: Write a unit test in `Tests/PlansTests/BrowserWindowTests.swift`
+- [x] Step 3: Write a unit test in `Tests/PlansTests/BrowserWindowTests.swift`
   asserting the helper returns `0` below macOS 26 and the positive inset on
   macOS 26+ (test what is reachable at the current build-time OS; assert the
   value is non-negative and matches the expected constant for the running OS).
-- [ ] Step 4: Apply the helper's inset to the toolbar edges in
+- [x] Step 4: Apply the helper's inset to the toolbar edges in
   `BrowserWindow.swift` — leading `.padding(.leading, …)` on the first root
   toolbar item ("New Plan") and extend the trailing `WeeklyUsageView` padding at
   `:119` so the pill clears the window's right edge. Keep macOS 15 unchanged
   (inset is `0` there).
-- [ ] Step 5: Build (`swift build`) and run the targeted test
+- [x] Step 5: Build (`swift build`) and run the targeted test
   (`swift test --filter BrowserWindowTests`) to confirm compilation and the
   helper test pass.
 
@@ -132,10 +131,53 @@ _Fewer than 3 files modified (BrowserWindow.swift + its test); Impact Scope omit
   component, so des-build routing does not apply.
 
 ### Discovered during execution
-_To be filled during execution_
+- [high] Named the helper `BrowserWindow.toolbarEdgeInset` as a static computed
+  `CGFloat` property (not a `static func`). **Why:** it takes no arguments and
+  mirrors the file's existing static-constant column-sizing values
+  (`detailMinWidth`, etc.); a computed property reads at the call site exactly
+  like those (`Self.toolbarEdgeInset`) while still letting `#available` decide
+  the value at runtime.
+- [high] Used `8` pt as the macOS 26+ inset and `0` on older macOS, gated by
+  `if #available(macOS 26, *)`. **Why:** the plan specifies ~8pt and requires
+  byte-for-byte-unchanged macOS 15 rendering, which `0` + no-op `.padding`
+  guarantees.
+- [high] Attached the leading inset via `.padding(.leading, …)` on the New Plan
+  `Button` (inside its `ToolbarItem`), and the trailing inset as a SECOND
+  `.padding(.trailing, …)` after the existing `.padding(.horizontal, 4)` on
+  `WeeklyUsageView`. **Why:** keeping them as separate modifiers preserves the
+  pill's base 4pt padding unchanged and makes the macOS 26-only addition
+  explicit; folding into one call would obscure the preserved base padding.
 
 ## Changes
-_To be filled during execution_
+
+- `Sources/Plans/BrowserWindow.swift`:
+  - Added a pure, measurement-free static helper `toolbarEdgeInset: CGFloat` —
+    returns `8` on macOS 26+ (`if #available(macOS 26, *)`) and `0` on older
+    macOS, with a comment explaining the macOS 26 default-inset regression and
+    the #096 no-measurement constraint.
+  - Applied `.padding(.leading, Self.toolbarEdgeInset)` to the leading root
+    toolbar item (the "New Plan" button) so it clears the window's left edge on
+    macOS 26.
+  - Added `.padding(.trailing, Self.toolbarEdgeInset)` to the trailing
+    `WeeklyUsageView` usage pill (after the existing `.padding(.horizontal, 4)`,
+    which is preserved) so it clears the window's right edge on macOS 26.
+  - On macOS 15 the helper returns `0`, so toolbar spacing is byte-for-byte
+    unchanged (no `.padding` has any effect).
+- `Tests/PlansTests/BrowserWindowTests.swift`:
+  - Added `testToolbarEdgeInsetMatchesOSDefault`, asserting the inset is
+    non-negative and equals the OS-matched expected constant (8 on macOS 26+,
+    0 otherwise) via the same `#available` check.
+
+**Verification run:** `swift build` succeeds; `swift test --filter
+BrowserWindowTests` → 161 tests, 0 failures (new test passes). Full suite not
+run (targeted-only rule). No `GeometryReader`/window-size measurement
+introduced — no layout-loop (#096) regression.
+
+**Deferred observation (Step 1):** the visual confirmation of the symptom on
+macOS 26 vs macOS 15 was deferred to review (yolo mode). The fix rests on the
+high-confidence Diagnosis (macOS 26 tightened the default toolbar edge inset);
+a reviewer should visually confirm the leading glyph and trailing pill now have
+a comfortable margin on macOS 26 and that macOS 15 is unchanged.
 
 ## Notes
 _Additional context_
