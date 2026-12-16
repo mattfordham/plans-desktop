@@ -6,7 +6,7 @@
 _None_
 
 ## Pending
-_None_
+- **#142** - Toolbar needs side padding on newer macOS (captured 2026-12-16)
 
 ## Elaborated
 _None_
@@ -25,7 +25,7 @@ _None_
 - **#138** - Color code projects with colored pills (completed 2026-12-07)
 
 ## Stats
-- Pending: 0
+- Pending: 1
 - Elaborated: 0
 - In Progress: 0
 - Review: 0
