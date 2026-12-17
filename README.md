@@ -29,9 +29,9 @@
 
 The screenshots below reflect the current macOS appearance.
 
-<img src="docs/images/menubar-glance-2026-12.png" width="280" alt="Plans menu-bar glance — per-project task counts by status in the macOS menu bar">
+<img src="docs/images/menubar-glance-2026-12-17.png" width="280" alt="Plans menu-bar glance — per-project task counts by status in the macOS menu bar">
 
-![Plans browser window — cross-project task list with a selected in-review plan's detail, action buttons, and agent dock](docs/images/browser-window-2026-12.png)
+![Plans browser window — cross-project task list with a selected in-review plan's detail, action buttons, and agent dock](docs/images/browser-window-2026-12-17.png)
 
 ## Requirements
 
