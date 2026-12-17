@@ -23,8 +23,8 @@
 - None functional. All four screenshot alt texts reviewed and left unchanged (describe content, not chrome) — consistent with the light-touch instruction.
 
 ## Observations
-- Step 4: ⏳ Deferred to review (branch: chore/143-capture-new-screenshots-macos-glass) — manual macOS GUI screenshot capture; no later automatable step depends on it.
-- Step 5: ⏳ Deferred to review (branch: chore/143-capture-new-screenshots-macos-glass) — manual cross-repo PNG copy; depends on Step 4's capture.
+- Step 4: ✓ User confirmed (branch: chore/143-capture-new-screenshots-macos-glass) — captured at review via `screencapture -o -l` against the demo registry; new cache-busting names `*-2026-12-17.png`; registry restored byte-identically.
+- Step 5: ✓ User confirmed (branch: chore/143-capture-new-screenshots-macos-glass) — copied into plans-cc as `desktop-*-2026-12-17.png`, md5 identical; old `-2026-12.png` pairs git-rm’d in both repos.
 
 ## Test Status
 No tests run — segment changed only a gitignored shell script and README prose (no Swift source); nothing in scope to test.
