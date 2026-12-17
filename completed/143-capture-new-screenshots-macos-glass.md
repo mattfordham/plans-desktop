@@ -3,7 +3,8 @@
 **ID:** 143
 **Created:** 2026-12-16T15:31
 **Type:** chore
-**Status:** in-review
+**Status:** completed
+**Completed:** 2026-12-17T09:56
 **Branch:** chore/143-capture-new-screenshots-macos-glass
 
 ## What
