@@ -10,7 +10,13 @@ DEST_DIR="${DEST_DIR:-/Applications}"
 DEST="$DEST_DIR/$APP"
 
 # Build the release binary.
-swift build -c release
+# Pass the SDK version to the linker explicitly. Without it, SwiftPM's build
+# system records the deployment target (15.0) as the SDK version, and macOS then
+# draws the app in its old compatibility appearance instead of the current one.
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+swift build -c release \
+  -Xlinker -platform_version -Xlinker macos -Xlinker 15.0 -Xlinker "$SDK_VERSION"
+BIN_PATH="$(swift build -c release --show-bin-path)"
 
 # Recreate the .app bundle cleanly each run.
 rm -rf "$APP"
@@ -37,7 +43,7 @@ cp -R Tools/work-task/dist "$APP/Contents/Resources/work-task"
 
 # Copy (do NOT symlink) the release executable into the bundle so the app is
 # self-contained and keeps working once moved out of this repo.
-cp .build/release/Plans "$APP/Contents/MacOS/Plans"
+cp "$BIN_PATH/Plans" "$APP/Contents/MacOS/Plans"
 
 # Install into the destination, replacing any prior copy.
 mkdir -p "$DEST_DIR"

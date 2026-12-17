@@ -7,7 +7,13 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 APP="Plans.app"
 
 # Build the release binary.
-swift build -c release
+# Pass the SDK version to the linker explicitly. Without it, SwiftPM's build
+# system records the deployment target (15.0) as the SDK version, and macOS then
+# draws the app in its old compatibility appearance instead of the current one.
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+swift build -c release \
+  -Xlinker -platform_version -Xlinker macos -Xlinker 15.0 -Xlinker "$SDK_VERSION"
+BIN_PATH="$(swift build -c release --show-bin-path)"
 
 # Recreate the .app bundle cleanly each run.
 rm -rf "$APP"
@@ -39,7 +45,7 @@ cp -R Tools/work-task/dist "$APP/Contents/Resources/work-task"
 # work-task/run-task.js (TaskRunner can't find the script and silently aborts).
 # Copying keeps the executable inside Contents/MacOS so Bundle.main resolves to
 # the .app and the bundled resources are found.
-cp "$(pwd)/.build/release/Plans" "$APP/Contents/MacOS/Plans"
+cp "$BIN_PATH/Plans" "$APP/Contents/MacOS/Plans"
 
 # Launch the app.
 open "$APP"
