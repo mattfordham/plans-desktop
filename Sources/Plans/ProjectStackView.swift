@@ -112,6 +112,18 @@ struct ProjectStackView: View {
         return paths.indices.contains(next) ? paths[next] : nil
     }
 
+    /// Side padding inside the stack-only toolbar items (view-mode menu, Sort by
+    /// Recency). macOS 26+ draws each in a glass capsule that otherwise hugs its
+    /// content; older macOS has no capsule, so no padding. A constant, never
+    /// measured (#096).
+    nonisolated static var toolbarItemHorizontalPadding: CGFloat {
+        if #available(macOS 26, *) {
+            return 8
+        } else {
+            return 0
+        }
+    }
+
     var body: some View {
         ProjectStackContent(
             selectedRowID: selectedRowID,
@@ -142,6 +154,7 @@ struct ProjectStackView: View {
                         systemImage: store.projectViewMode.symbolName
                     )
                     .labelStyle(.titleAndIcon)
+                    .padding(.horizontal, Self.toolbarItemHorizontalPadding)
                 }
                 .foregroundStyle(
                     store.projectViewMode == .all
@@ -163,6 +176,7 @@ struct ProjectStackView: View {
                         systemImage: "arrow.uturn.backward"
                     )
                     .labelStyle(.titleAndIcon)
+                    .padding(.horizontal, Self.toolbarItemHorizontalPadding)
                 }
                 // Flat toolbar styling rather than the chunky bordered pill.
                 .buttonStyle(.borderless)

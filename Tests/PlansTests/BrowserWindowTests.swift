@@ -1161,6 +1161,19 @@ final class BrowserWindowTests: XCTestCase {
         XCTAssertEqual(BrowserWindow.usagePillHorizontalPadding, expected)
     }
 
+    /// The stack-only toolbar items (view-mode menu, Sort by Recency) get side
+    /// padding on macOS 26+, where their glass capsules otherwise hug the
+    /// content; older macOS draws no capsule and stays unpadded.
+    func testStackToolbarItemHorizontalPaddingMatchesOS() {
+        let expected: CGFloat
+        if #available(macOS 26, *) {
+            expected = 8
+        } else {
+            expected = 0
+        }
+        XCTAssertEqual(ProjectStackView.toolbarItemHorizontalPadding, expected)
+    }
+
     // MARK: - applyManualOrder (manual override ordering)
 
     /// Projects are ordered exactly as the `order` array dictates when every
