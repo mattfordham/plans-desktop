@@ -1,12 +1,12 @@
 # Current Progress
 
-**Last updated:** 2026-12-17
+**Last updated:** 2026-12-19
 
 ## Active Work
 _None_
 
 ## Pending
-_None_
+- **#144** - All Navigation Is Laggy. Something Blocking It (captured 2026-12-19)
 
 ## Elaborated
 _None_
@@ -25,7 +25,7 @@ _None_
 - **#139** - Fold verbose agent output behind collapsible pills in the dock transcript (completed 2026-12-09)
 
 ## Stats
-- Pending: 0
+- Pending: 1
 - Elaborated: 0
 - In Progress: 0
 - Review: 0
