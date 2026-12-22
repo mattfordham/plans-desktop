@@ -83,11 +83,12 @@ alternative #1; if invalidations are tied to `PlanAgent` mutations during a run 
 alternative #2.
 
 ## How
-- [ ] 👁 Step 1: Confirm the Diagnosis — run the app and profile navigation with Instruments (Time Profiler + SwiftUI "Cause & Effect"/view-body-update tracking). With the "All projects" stack visible, switch sidebar entries and select rows both at idle AND while an agent run streams, and record where the main-thread time goes (card/row body+layout vs. `displayedRows`/smart-view recompute vs. `PlanAgent`-driven invalidations). This confirms which candidate cause dominates before any fix. (requires user observation; the result selects which of Steps 2–4 are needed)
+- [x] 👁 Step 1: Confirm the Diagnosis — run the app and profile navigation with Instruments (Time Profiler + SwiftUI "Cause & Effect"/view-body-update tracking). With the "All projects" stack visible, switch sidebar entries and select rows both at idle AND while an agent run streams, and record where the main-thread time goes (card/row body+layout vs. `displayedRows`/smart-view recompute vs. `PlanAgent`-driven invalidations). This confirms which candidate cause dominates before any fix. (requires user observation; the result selects which of Steps 2–4 are needed)
 - [ ] Step 2: Cut the per-card row build cost — in `Sources/Plans/ProjectCard.swift` (~L434-435, L555-560), avoid eagerly constructing/laying out every task row on each render. Prefer narrowing the rendered rows or giving rows stable identity so unchanged cards are not rebuilt; only if measurement (Step 1) shows row count is the driver AND the #096 caveat is respected, consider a lazy container. Do NOT introduce `GeometryReader`/preference-key self-measurement.
-- [ ] Step 3: Reduce `BrowserWindow.body` redundant work — memoize or cache the O(projects × tasks) derivations (`displayedRows`/`stackProjects`, `visibleSmartViews` + `smartViewRow` counts) so a navigation state change does not recompute them from scratch, and ensure the `.onChange` hooks (~L148, L159, L166) do not recompute `displayedRows` a second time per transition. Follow the equality-gated `publishProjects`/#066 pattern in `PlansStore.swift` — only invalidate/recompute on a real change.
+- [x] Step 3: Reduce `BrowserWindow.body` redundant work — memoize or cache the O(projects × tasks) derivations (`displayedRows`/`stackProjects`, `visibleSmartViews` + `smartViewRow` counts) so a navigation state change does not recompute them from scratch, and ensure the `.onChange` hooks (~L148, L159, L166) do not recompute `displayedRows` a second time per transition. Follow the equality-gated `publishProjects`/#066 pattern in `PlansStore.swift` — only invalidate/recompute on a real change.
 - [ ] Step 4: Narrow observation scope so navigation state and streaming-run mutations do not invalidate the whole content stack — isolate the subviews that actually read `runner.runningSnapshots`/`captureMigrations`/`heldCaptureIDs` and the selection state, so a sidebar switch or a stream event does not rebuild `ProjectStackView`. Apply only the subset of Steps 2–4 that Step 1 identified as load-bearing.
-- [ ] Step 5: Re-profile to verify the main-thread hotspot on the navigation path is gone (or materially reduced) under the same idle and streaming conditions as Step 1, and confirm no #096-style layout loop was reintroduced (app does not hang; split-view column resizes cleanly).
+- [x] Step 4b (added during execution, approved by the user): Cut the cost of laying out the whole plan body when a plan is selected, in `Sources/Plans/PlanDetailView.swift`, keeping scrolling, text selection and column resizing working (#096).
+- [ ] 👁 Step 5: Re-profile to verify the main-thread hotspot on the navigation path is gone (or materially reduced) under the same idle and streaming conditions as Step 1, and confirm no #096-style layout loop was reintroduced (app does not hang; split-view column resizes cleanly).
 
 ## Verification
 - Reproduce the original lag first (per Step 1), then confirm navigation —
@@ -108,6 +109,9 @@ alternative #2.
 - [ ] `Sources/Plans/ProjectCard.swift` — reduce eager per-card row construction; stable row identity (Step 2)
 - [ ] `Sources/Plans/BrowserWindow.swift` — memoize O(projects × tasks) derivations; de-duplicate `.onChange` recompute; narrow observation scope (Steps 3–4)
 - [ ] `Sources/Plans/ProjectStackView.swift` — only if Step 1 shows the stack container itself is a driver; MUST respect the #096 non-measuring constraint (Steps 2/4)
+
+- [ ] `Sources/Plans/PlanDetailView.swift` — plan body layout cost on selection (Step 4b, added during execution)
+- [x] `Sources/Plans/PlansStore.swift` — cached Completed list (Step 3)
 
 ### Related Files (may need updates)
 - `Sources/Plans/PlansStore.swift` — source of the equality-gated publish / `parseCache` pattern to mirror; may gain a cached derivation if a view input is hoisted here
@@ -159,10 +163,66 @@ alternative #2.
   component, and this project has no `design-system/` directory.
 
 ### Discovered during execution
-_To be filled during execution_
+- [high] The dominant cause is the sidebar's Completed lens, not eager card rows.
+  Each `BrowserWindow.body` evaluation calls `rows(in:matching: .completed)` twice
+  (`visibleSmartViews`, then `smartViewRow`'s count), and each call date-parses and
+  sorts every completed task only to test emptiness or count. **Why:** a sample of the
+  installed app showed it as the largest main-thread cost; in a scratch benchmark at
+  the real scale (22 live projects, 19 active, 2,765 completed) it cost about 165 ms
+  per call, about 335 ms per navigation, on an M1 Pro.
+- [high] A second cause, not in the Diagnosis: selecting a plan lays out its whole body
+  in the detail column, about 270-540 ms more, growing with plan length and barely
+  cheaper on a revisit. **Why:** benchmark timings with the Completed-lens cost removed.
+- [high] A third cause applies only when the manual card order is off:
+  `sortByStaleness` builds ISO date formatters inside its comparator, about 90 ms per
+  call and about 355 ms per navigation. **Why:** benchmark with manual order on vs. off.
+- [high] The Diagnosis's primary cause (eager card rows) is not supported at this scale,
+  and streamed text lines did not re-evaluate `BrowserWindow.body`. **Why:** with the
+  other costs removed, deselecting a plan with all 22 cards on screen took about
+  100-125 ms in total; 20 streamed lines caused zero sidebar or card evaluations.
+- [low] Benchmarked an instrumented scratch copy of the source against renamed copies of
+  the plan files, in an off-screen window, instead of launching a second app. **Why:** a
+  second instance would share preferences and plan files and could start syncs or runs.
+  Absolute times in the user's visible window may differ; user confirmation is pending.
+- [high] Sidebar counts use one matching rule shared with `rows(in:matching:)`, and a
+  test checks they agree for every smart view. **Why:** two separate filters could drift
+  apart and show a count that differs from the list.
+- [low] The sorted Completed list is cached on `PlansStore` and cleared whenever `projects`
+  is assigned, including git-only changes. **Why:** it reuses the existing equality-gated
+  publish, so it cannot go stale, and an extra re-sort is cheap once dates are remembered.
+- [low] Parsed plan timestamps are remembered by raw string for the life of the app, rather
+  than replacing `DateFormatter` with a hand-written parser. **Why:** it keeps the order
+  exactly as it was; the cost is one slow parse the first time Completed is opened, and a
+  system time-zone change does not re-date remembered stamps until relaunch.
+- [high] The plan body is one `LazyVStack` of small rows (heading, step, block, single list
+  item), not a lazy stack of whole sections. **Why:** with only sections lazy, one 35 KB
+  section still cost about 355-375 ms to select; with rows it costs about 120-155 ms, close
+  to the roughly 115 ms floor for a tiny plan.
+- [low] Accepted that the scroll bar is approximate until rows have been seen: total height is
+  SwiftUI's estimate, so the thumb can change size and a jump to the end can take a second
+  nudge. **Why:** exact heights need the full layout being removed, or self-measurement (#096).
+- [low] Accepted that selected text is deselected once it scrolls well out of view, so copying
+  after scrolling away copies nothing; before, the selection survived. **Why:** a lazy stack
+  discards off-screen rows, and no cheap way to keep them was found. Selection was already
+  limited to one paragraph or list item at a time. Needs the user's agreement in Step 5.
+- [low] A section heading with nothing under it now has 12 pt less space below it.
+  **Why:** the old gap came from an empty body view; reproducing it was not worth a special row.
 
 ## Changes
-_To be filled during execution_
+- Step 1 (diagnosis, no code changed): a 15 s idle capture of the installed app while
+  navigating showed the main thread 70% busy: completed-plans sort 46.4%, text
+  measuring/layout 28.2%, drawing 19.0%. This is the baseline for Step 5.
+- Step 3 (`BrowserWindow.swift`, `PlansStore.swift`; comment only in `RunOutcomeLog.swift`):
+  sidebar counts no longer sort or parse dates (synthetic benchmark at the same scale:
+  320 ms to 0.27 ms per render); the Completed list is sorted once per data change; the
+  recency sort parses each date once (120 ms to 2.4 ms). Four tests added. The first
+  Completed view after launch still costs about 160 ms.
+- Step 4b (`PlanDetailView.swift`): the plan body is now one `LazyVStack` of small rows
+  (heading, step, block or list item) instead of whole sections. First selection, off-screen
+  with synthetic plans: typical 224 to 128 ms, large 303 to 136 ms, very long 772 to 158 ms;
+  short plans are not faster (117 to 130 ms). Three tests added. Side effects: selected text
+  is lost once it scrolls well out of view, and the scroll bar size is approximate.
+- Steps 2 and 4 not done: measurements did not support them.
 
 ## Notes
 _Additional context_
