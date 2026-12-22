@@ -1,7 +1,7 @@
 # Execution State: Task #144
 
 **Task:** All Navigation Is Laggy. Something Blocking It
-**Branch:** bug/144-all-navigation-is-laggy-something
+**Branch:** fix/144-all-navigation-is-laggy-something
 **Started:** 2026-12-22T20:38:26Z
 
 ## Segments

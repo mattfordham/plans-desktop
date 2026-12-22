@@ -4,7 +4,7 @@
 **Created:** 2026-12-19T18:56
 **Type:** bug
 **Status:** in-progress
-**Branch:** bug/144-all-navigation-is-laggy-something
+**Branch:** fix/144-all-navigation-is-laggy-something
 
 ## What
 All navigation is laggy. Something blocking it.
