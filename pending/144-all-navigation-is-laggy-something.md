@@ -3,25 +3,120 @@
 **ID:** 144
 **Created:** 2026-12-19T18:56
 **Type:** bug
-**Status:** pending
+**Status:** elaborated
 
 ## What
 All navigation is laggy. Something blocking it.
 
 ## Why
-_To be filled during elaboration_
+Improves reliability and perceived responsiveness of the browser window (Surface B):
+navigating the sidebar and selecting plan rows should feel instant, not stall the
+UI. The lag is a main-thread cost on the navigation path, so every interaction in
+the primary surface of the app is degraded until it is fixed.
 
 ## How Summary
-_To be filled during elaboration_
+The lag is almost certainly SwiftUI view-tree construction cost, not I/O — polling,
+parsing, git, and markdown prep are already off-main and change-gated. On the
+default "All projects" view, `ProjectStackView` is a deliberately **non-lazy**
+`ScrollView`/`VStack` and each `ProjectCard` renders **all** its task rows in a
+non-lazy `VStack`/`ForEach`, so the whole stack (every card × every row) is
+rebuilt and laid out synchronously whenever `BrowserWindow.body` invalidates. That
+body also recomputes several O(projects × tasks) derived collections
+(`displayedRows`, the smart-view counts) on each invalidation, and its `.onChange`
+hooks recompute them again. A navigation tap (sidebar switch / row select) mutates
+observable state, invalidates the body, and pays this full cost; a streaming agent
+run mutates the agent frequently and triggers the same rebuild repeatedly. The fix
+confirms whether the lag is idle- or run-driven, then reduces view-tree
+construction cost and invalidation frequency — **without** reintroducing the #096
+self-measuring layout that previously hung the app.
+
+**Files of note:**
+- `Sources/Plans/ProjectStackView.swift` — non-lazy card stack (`ScrollView`/`VStack`/`ForEach`, ~L240-245); `stackProjects` recomputed each body eval (~L230-237)
+- `Sources/Plans/ProjectCard.swift` — each card renders all rows non-lazily (~L434-435, L555-560); `visibleRows`/`activeRows` re-derived each render (~L91)
+- `Sources/Plans/BrowserWindow.swift` — `NavigationSplitView` host; recomputes `displayedRows`/smart-view counts per invalidation; `.onChange` hooks re-run `revalidateSelection`
+- `Sources/Plans/PlansStore.swift` — reference for the established equality-gated `publishProjects` / `parseCache` (#066) "only invalidate on real change" discipline
+- `Sources/Plans/TaskListView.swift` — already uses `LazyVStack` for the single-project / smart-view list path; precedent (with #096 caveats)
+
+## Diagnosis
+
+**Most likely:** The "All projects" card stack and its per-card rows are built
+eagerly — a non-lazy `VStack`/`ForEach` over all projects, each `ProjectCard` a
+non-lazy `VStack`/`ForEach` over all its rows — so a navigation tap invalidates
+`BrowserWindow.body` and rebuilds/lays out the entire stack synchronously on the
+main thread, with cost scaling as projects × rows. (`Sources/Plans/ProjectStackView.swift:240`, `Sources/Plans/ProjectCard.swift:434`)
+**Evidence:** `ProjectStackView` is intentionally a plain non-lazy `ScrollView`+`VStack`
+(header comment L6-14: "non-lazy `VStack` is fine" because the project count is
+assumed small); `ProjectCard` renders every row via a non-lazy `VStack`/`ForEach`
+(L434-435, L555-560); the whole stack sits in `BrowserWindow`'s split-view content
+column, which rebuilds on each body invalidation. Store-side I/O is ruled out as the
+origin — parse is off-main and change-gated (`reloadAsync`, #066 `parseCache`), git
+throttled, markdown cached — so the main-thread cost on the navigation path is view
+construction, not blocking I/O.
+**Confidence:** high
+
+**Alternative:** `BrowserWindow.body` recomputes O(projects × tasks) derived
+collections every invalidation and its `.onChange` hooks recompute them again —
+`displayedRows` → `stackProjects` (sort+filter), the sidebar's `visibleSmartViews`
++ per-row `smartViewRow` counts each scanning every project's tasks across ~9 smart
+views, and `.onChange(of: displayedRows.map(\.id))` → `revalidateSelection` →
+`displayedRows` again. (`Sources/Plans/BrowserWindow.swift:485`) — **Confidence:** medium
+
+**Alternative:** Observable fan-out from `TaskRunner`/`PlanAgent` during a live run —
+`BrowserWindow.body` reads computed `runner.runningSnapshots` / `captureMigrations`
+/ `heldCaptureIDs`, so a streaming run invalidates the body (and rebuilds the eager
+stack) on every stream event, making navigation feel laggy specifically while work
+is running. (`Sources/Plans/BrowserWindow.swift:250`) — **Confidence:** medium
+
+**Alternative:** ~~Synchronous file I/O (registry read / task parse) blocking the UI
+on each navigation~~ — disproved by research: parsing is off-main and change-gated,
+git subprocesses are throttled/off-main, markdown is cached, and no selection/sidebar
+change triggers a `reload()`/re-parse. The obvious "I/O blocks the UI thread" theory
+is not supported by the code. — **Confidence:** low
+
+**To confirm:** Does the lag occur when the app is idle (no agent run in flight),
+or only while a run is streaming into the dock? Profile with Instruments (Time
+Profiler / SwiftUI Cause & Effect): if the main-thread hotspot is in
+`ProjectStackContent`/`ProjectCard` body+layout and scales with project/task count
+→ most-likely cause; if it is in `displayedRows`/smart-view recomputation →
+alternative #1; if invalidations are tied to `PlanAgent` mutations during a run →
+alternative #2.
 
 ## How
-_To be filled during elaboration_
+- [ ] 👁 Step 1: Confirm the Diagnosis — run the app and profile navigation with Instruments (Time Profiler + SwiftUI "Cause & Effect"/view-body-update tracking). With the "All projects" stack visible, switch sidebar entries and select rows both at idle AND while an agent run streams, and record where the main-thread time goes (card/row body+layout vs. `displayedRows`/smart-view recompute vs. `PlanAgent`-driven invalidations). This confirms which candidate cause dominates before any fix. (requires user observation; the result selects which of Steps 2–4 are needed)
+- [ ] Step 2: Cut the per-card row build cost — in `Sources/Plans/ProjectCard.swift` (~L434-435, L555-560), avoid eagerly constructing/laying out every task row on each render. Prefer narrowing the rendered rows or giving rows stable identity so unchanged cards are not rebuilt; only if measurement (Step 1) shows row count is the driver AND the #096 caveat is respected, consider a lazy container. Do NOT introduce `GeometryReader`/preference-key self-measurement.
+- [ ] Step 3: Reduce `BrowserWindow.body` redundant work — memoize or cache the O(projects × tasks) derivations (`displayedRows`/`stackProjects`, `visibleSmartViews` + `smartViewRow` counts) so a navigation state change does not recompute them from scratch, and ensure the `.onChange` hooks (~L148, L159, L166) do not recompute `displayedRows` a second time per transition. Follow the equality-gated `publishProjects`/#066 pattern in `PlansStore.swift` — only invalidate/recompute on a real change.
+- [ ] Step 4: Narrow observation scope so navigation state and streaming-run mutations do not invalidate the whole content stack — isolate the subviews that actually read `runner.runningSnapshots`/`captureMigrations`/`heldCaptureIDs` and the selection state, so a sidebar switch or a stream event does not rebuild `ProjectStackView`. Apply only the subset of Steps 2–4 that Step 1 identified as load-bearing.
+- [ ] Step 5: Re-profile to verify the main-thread hotspot on the navigation path is gone (or materially reduced) under the same idle and streaming conditions as Step 1, and confirm no #096-style layout loop was reintroduced (app does not hang; split-view column resizes cleanly).
 
 ## Verification
-_To be filled during elaboration_
+- Reproduce the original lag first (per Step 1), then confirm navigation —
+  switching sidebar entries and selecting plan rows on the "All projects" stack —
+  feels responsive both at idle and while an agent run streams, with a user base of
+  many projects/tasks.
+- Instruments shows the main-thread cost on the navigation path (card/row
+  body+layout and/or `displayedRows`/smart-view recompute) materially reduced
+  versus the Step 1 baseline.
+- No #096 regression: the browser window does not hang and the split-view content
+  column resizes cleanly; no `GeometryReader`/preference-key self-measurement was
+  introduced into `ProjectStackView`.
+- `swift test` passes with no regressions.
 
 ## Impact Scope
-_To be filled during elaboration (if 3+ files affected)_
+
+### Files to Modify
+- [ ] `Sources/Plans/ProjectCard.swift` — reduce eager per-card row construction; stable row identity (Step 2)
+- [ ] `Sources/Plans/BrowserWindow.swift` — memoize O(projects × tasks) derivations; de-duplicate `.onChange` recompute; narrow observation scope (Steps 3–4)
+- [ ] `Sources/Plans/ProjectStackView.swift` — only if Step 1 shows the stack container itself is a driver; MUST respect the #096 non-measuring constraint (Steps 2/4)
+
+### Related Files (may need updates)
+- `Sources/Plans/PlansStore.swift` — source of the equality-gated publish / `parseCache` pattern to mirror; may gain a cached derivation if a view input is hoisted here
+- `Sources/Plans/TaskListView.swift` — existing `LazyVStack` precedent to cross-check against (and to keep consistent if row-identity changes)
+- `Sources/Plans/TaskRunner.swift` / `Sources/Plans/PlanAgent.swift` — the computed `runningSnapshots`/`captureMigrations`/`heldCaptureIDs` whose observation scope may need narrowing (Step 4)
+
+### Endpoints/UI Affected
+- Surface B browser window navigation — sidebar entry switching and plan-row selection (the laggy interactions)
+- Surface B "All projects" card stack (`ProjectStackView`) rendering — primary suspected hotspot
+- Tests: `Tests/PlansTests/` — add/adjust coverage for any extracted/memoized derivation that is pure and unit-testable
 
 ## Assumptions
 
@@ -34,6 +129,33 @@ _To be filled during elaboration (if 3+ files affected)_
   on the UI thread (e.g. parsing/registry reads, store refresh/polling, or layout)
   stalling SwiftUI navigation transitions, rather than a network stall.
 - These are provisional assumptions to be confirmed during elaboration.
+- [high] Root cause is SwiftUI view-tree construction cost on the navigation path,
+  NOT synchronous I/O. **Why:** research confirmed parsing is off-main and
+  change-gated (`reloadAsync`, #066 `parseCache`), git throttled/off-main, markdown
+  cached (`PreparedMarkdownCache`), and no selection/sidebar change triggers a
+  re-parse — so the original "something blocking it = I/O on the UI thread"
+  assumption is downgraded and struck through in the Diagnosis.
+- [high] Primary suspect is the eager, non-lazy "All projects" card stack and its
+  non-lazy per-card rows, since that is the default view and the only structural
+  main-thread cost on the navigation path that scales with projects × tasks.
+  **Why:** `ProjectStackView.swift:240-245` and `ProjectCard.swift:434-435,555-560`
+  are explicitly non-lazy (the header comment assumes a small project count), and
+  `BrowserWindow.body` rebuilds the whole content column on each invalidation.
+- [low] Scoped the fix as a confirm-then-optimize sequence (profile first, then
+  apply only the subset of Steps 2–4 the profile implicates) rather than
+  committing up front to a single structural change. **Why:** research returned
+  three plausible compounding causes (eager construction, redundant derivations,
+  observable fan-out) and could not profile the running app, so the discriminating
+  observation must drive which fix lands.
+- [low] Deliberately did NOT prescribe switching `ProjectStackView` to a
+  `LazyVStack` as the fix, despite `TaskListView` using one. **Why:** the #096
+  layout-loop history makes lazy-stack height estimation and any self-measurement a
+  known app-hang hazard inside the split-view column; the header comment forbids it,
+  so a lazy switch is gated behind Step 1's measurement and the explicit no-measure
+  constraint rather than assumed safe.
+- [low] Did NOT add a `**Build:**` route. **Why:** this is a performance/correctness
+  bug in existing SwiftUI/AppKit views, not the construction of a `design-system/`
+  component, and this project has no `design-system/` directory.
 
 ### Discovered during execution
 _To be filled during execution_
