@@ -3,7 +3,8 @@
 **ID:** 144
 **Created:** 2026-12-19T18:56
 **Type:** bug
-**Status:** in-progress
+**Status:** completed
+**Completed:** 2026-12-22T14:59
 **Branch:** fix/144-all-navigation-is-laggy-something
 
 ## What
@@ -86,12 +87,12 @@ alternative #2.
 - [x] 👁 Step 1: Confirm the Diagnosis — run the app and profile navigation with Instruments (Time Profiler + SwiftUI "Cause & Effect"/view-body-update tracking). With the "All projects" stack visible, switch sidebar entries and select rows both at idle AND while an agent run streams, and record where the main-thread time goes (card/row body+layout vs. `displayedRows`/smart-view recompute vs. `PlanAgent`-driven invalidations). This confirms which candidate cause dominates before any fix. (requires user observation; the result selects which of Steps 2–4 are needed)
 - [ ] Step 2: Cut the per-card row build cost — in `Sources/Plans/ProjectCard.swift` (~L434-435, L555-560), avoid eagerly constructing/laying out every task row on each render. Prefer narrowing the rendered rows or giving rows stable identity so unchanged cards are not rebuilt; only if measurement (Step 1) shows row count is the driver AND the #096 caveat is respected, consider a lazy container. Do NOT introduce `GeometryReader`/preference-key self-measurement.
 - [x] Step 3: Reduce `BrowserWindow.body` redundant work — memoize or cache the O(projects × tasks) derivations (`displayedRows`/`stackProjects`, `visibleSmartViews` + `smartViewRow` counts) so a navigation state change does not recompute them from scratch, and ensure the `.onChange` hooks (~L148, L159, L166) do not recompute `displayedRows` a second time per transition. Follow the equality-gated `publishProjects`/#066 pattern in `PlansStore.swift` — only invalidate/recompute on a real change.
-- [ ] Step 4: Narrow observation scope so navigation state and streaming-run mutations do not invalidate the whole content stack — isolate the subviews that actually read `runner.runningSnapshots`/`captureMigrations`/`heldCaptureIDs` and the selection state, so a sidebar switch or a stream event does not rebuild `ProjectStackView`. Apply only the subset of Steps 2–4 that Step 1 identified as load-bearing.
+- [x] Step 4: Narrow observation scope so navigation state and streaming-run mutations do not invalidate the whole content stack — isolate the subviews that actually read `runner.runningSnapshots`/`captureMigrations`/`heldCaptureIDs` and the selection state, so a sidebar switch or a stream event does not rebuild `ProjectStackView`. Apply only the subset of Steps 2–4 that Step 1 identified as load-bearing.
 - [x] Step 4b (added during execution, approved by the user): Cut the cost of laying out the whole plan body when a plan is selected, in `Sources/Plans/PlanDetailView.swift`, keeping scrolling, text selection and column resizing working (#096).
-- [ ] 👁 Step 5: Re-profile to verify the main-thread hotspot on the navigation path is gone (or materially reduced) under the same idle and streaming conditions as Step 1, and confirm no #096-style layout loop was reintroduced (app does not hang; split-view column resizes cleanly).
+- [x] 👁 Step 5: Re-profile to verify the main-thread hotspot on the navigation path is gone (or materially reduced) under the same idle and streaming conditions as Step 1, and confirm no #096-style layout loop was reintroduced (app does not hang; split-view column resizes cleanly).
 
 ## Issues
-- [ ] Still sluggish after Steps 3 and 4b, most noticeably when changing between projects. The
+- [x] Still sluggish after Steps 3 and 4b, most noticeably when changing between projects. The
   project UI should update immediately, with specific skeletons or loaders standing in for the
   parts that take time.
 
@@ -255,7 +256,7 @@ alternative #2.
   is lost once it scrolls well out of view, and the scroll bar size is approximate.
 - Step 2 not done: measurements did not support it. Step 4 was first skipped, then done in
   part by the fix below.
-- Navigation response (reported issue; awaiting the user's check): `BrowserWindow.swift` columns
+- Navigation response (reported issue; the user confirmed it "feels much better overall" in the installed build, with no third capture taken): `BrowserWindow.swift` columns
   observe their own state, so a click no longer rebuilds the toolbar; `TaskListView.swift` updates
   in place between projects; new `LoadingPlaceholders.swift` outlines long task lists, project
   cards and long plan text; `MarkdownPreparer.swift` shares one link detector and prepares long

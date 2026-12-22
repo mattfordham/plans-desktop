@@ -3,7 +3,7 @@
 **Last updated:** 2026-12-22
 
 ## Active Work
-- **#144** - All Navigation Is Laggy. Something Blocking It (started 2026-12-22)
+_None_
 
 ## Pending
 _None_
@@ -18,16 +18,16 @@ _None_
 _None_
 
 ## Recently Completed
+- **#144** - All Navigation Is Laggy. Something Blocking It (completed 2026-12-22)
 - **#143** - Capture new screenshots (macOS updated with new glass UI) and update in README for both desktop app and plans-cc (completed 2026-12-17)
 - **#142** - Toolbar needs side padding on newer macOS (completed 2026-12-16)
 - **#140** - Interrupting Elaboration With A Follow-Up Reverts To Read-Only (completed 2026-12-15)
 - **#141** - Update GitHub README with fresh screenshots (completed 2026-12-15)
-- **#139** - Fold verbose agent output behind collapsible pills in the dock transcript (completed 2026-12-09)
 
 ## Stats
 - Pending: 0
 - Elaborated: 0
-- In Progress: 1
+- In Progress: 0
 - Review: 0
 - In Review: 0
-- Completed: 140
+- Completed: 141
