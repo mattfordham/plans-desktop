@@ -90,6 +90,11 @@ alternative #2.
 - [x] Step 4b (added during execution, approved by the user): Cut the cost of laying out the whole plan body when a plan is selected, in `Sources/Plans/PlanDetailView.swift`, keeping scrolling, text selection and column resizing working (#096).
 - [ ] 👁 Step 5: Re-profile to verify the main-thread hotspot on the navigation path is gone (or materially reduced) under the same idle and streaming conditions as Step 1, and confirm no #096-style layout loop was reintroduced (app does not hang; split-view column resizes cleanly).
 
+## Issues
+- [ ] Still sluggish after Steps 3 and 4b, most noticeably when changing between projects. The
+  project UI should update immediately, with specific skeletons or loaders standing in for the
+  parts that take time.
+
 ## Verification
 - Reproduce the original lag first (per Step 1), then confirm navigation —
   switching sidebar entries and selecting plan rows on the "All projects" stack —
@@ -207,6 +212,32 @@ alternative #2.
   limited to one paragraph or list item at a time. Needs the user's agreement in Step 5.
 - [low] A section heading with nothing under it now has 12 pt less space below it.
   **Why:** the old gap came from an empty body view; reproducing it was not worth a special row.
+- [high] A fourth cause: every navigation click rebuilt and laid out the whole window toolbar.
+  Two triggers: the window's body read the sidebar and plan selection, and the detail column
+  took a new identity per plan. Each column now observes its own state, and only the plan's
+  scroll view and dock are re-keyed. **Why:** removing the per-plan identity alone cut an
+  off-screen plan click on All Projects from about 118 to 39 ms.
+- [high] Switching projects updates one task-list view in place instead of rebuilding its header,
+  menus and footer. **Why:** an empty project cost nearly as much to open as a full one. The type
+  filter and Discuss sheet are now scoped to their project and still reset on every switch.
+- [high] Most of the main-thread cost of link detection was creating a detector for every line of
+  text (it opens files each time), so one is shared, and text that cannot hold a link is skipped.
+  **Why:** about two thirds of the time in a direct test; no linked line was missed in 14,147
+  lines of this repo's plans.
+- [low] Skeletons appear only where content is slow to build: task lists over 12 rows, All Projects
+  with more than 3 projects, and plans with over 16 KB of text not yet prepared. Everything else is
+  in the first frame. **Why:** a skeleton costs an extra frame and would only flash in front of
+  short content. The limits come from off-screen timings and are UX calls.
+- [low] All Projects shows real project names over row outlines first, then builds three cards per
+  frame; its two toolbar items follow one frame later. **Why:** the items alone cost about 50-70 ms,
+  more than the stack's whole first frame. Total work rises; no single block is as long as before.
+- [low] Placeholders do not animate. **Why:** they last a few frames, and it avoids a Reduce Motion
+  case.
+- [low] An open plan edited on disk keeps its old text until the new text is ready, instead of
+  showing a skeleton. **Why:** blanking it would lose the scroll position and bring back the height
+  jump an earlier placeholder caused.
+- [low] The scheme-less link test accepts http or https. **Why:** it failed because this macOS
+  version's detector now guesses https; the app passes on whatever the system returns.
 
 ## Changes
 - Step 1 (diagnosis, no code changed): a 15 s idle capture of the installed app while
@@ -222,7 +253,17 @@ alternative #2.
   with synthetic plans: typical 224 to 128 ms, large 303 to 136 ms, very long 772 to 158 ms;
   short plans are not faster (117 to 130 ms). Three tests added. Side effects: selected text
   is lost once it scrolls well out of view, and the scroll bar size is approximate.
-- Steps 2 and 4 not done: measurements did not support them.
+- Step 2 not done: measurements did not support it. Step 4 was first skipped, then done in
+  part by the fix below.
+- Navigation response (reported issue; awaiting the user's check): `BrowserWindow.swift` columns
+  observe their own state, so a click no longer rebuilds the toolbar; `TaskListView.swift` updates
+  in place between projects; new `LoadingPlaceholders.swift` outlines long task lists, project
+  cards and long plan text; `MarkdownPreparer.swift` shares one link detector and prepares long
+  plans off the main thread; also `ProjectStackView.swift`, `ProjectCard.swift`,
+  `PlanDetailView.swift`. Off-screen medians, time to first frame: short project to project 50 to
+  19 ms, long lists 80 to 42 ms, project to All Projects 230 to 41 ms (total work rises from 237
+  to 359 ms), plan click on All Projects 120 to 58 ms; All Projects to a project unchanged at
+  about 87 ms.
 
 ## Notes
 _Additional context_
